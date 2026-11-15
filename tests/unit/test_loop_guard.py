@@ -339,3 +339,30 @@ async def test_read_guard_stop_answers_every_tool_call(monkeypatch):
               for c in m.get("tool_calls") or []}
     answered = {m["tool_call_id"] for m in out if m.get("role") == "tool"}
     assert called and called <= answered
+
+
+def test_edit_between_checks_resets_read_only_repeats():
+    # edit -> check -> edit -> check: same check args, but the file changed.
+    d = LoopDetector(window=10, threshold=3)
+    check = LoopDetector.signature("run_argv", '{"argv": ["tools/zelk", "check", "lib.zk"]}')
+    for i in range(6):
+        d.observe(LoopDetector.signature("edit_file", json.dumps({"path": "lib.zk", "old": str(i)})))
+        d.note_mutation()
+        assert d.triggered(check, d.observe(check)) is False
+
+
+def test_identical_edits_still_trip_after_mutation():
+    d = LoopDetector(window=10, threshold=3)
+    edit = LoopDetector.signature("edit_file", '{"path": "a.py", "old": "x", "new": "y"}')
+    hits = []
+    for _ in range(3):
+        hits.append(d.triggered(edit, d.observe(edit)))
+        d.note_mutation()
+    assert hits == [False, False, True]
+
+
+def test_repeats_without_mutation_still_trip():
+    d = LoopDetector(window=10, threshold=3)
+    check = LoopDetector.signature("run_argv", '{"argv": ["make"]}')
+    d.observe(check); d.observe(check)
+    assert d.triggered(check, d.observe(check)) is True

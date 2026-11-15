@@ -87,6 +87,21 @@ class LoopDetector:
             del self._near_buf[: len(self._near_buf) - self.near_window]
         return self._near_buf.count(sig)
 
+    def note_mutation(self) -> None:
+        """A mutating call (edit/write) succeeded: earlier read-only repeats are progress.
+
+        edit -> run check -> edit -> run check sends the same check args each
+        time, but the file it reads changed in between. Forget the repeats of
+        non-mutating calls seen before the edit; identical edits stay counted,
+        so re-applying the same edit still trips. Same-call-same-result loops
+        are caught separately (identical_repeat_error), and per_tool_call_cap
+        stays the absolute backstop.
+        """
+        from .turn_guards import MUTATING_TOOLS
+        keep = lambda s: s.split(":", 1)[0].split("~", 1)[0] in MUTATING_TOOLS
+        self._buf = [s for s in self._buf if keep(s)]
+        self._near_buf = [s for s in self._near_buf if keep(s)]
+
     def triggered(self, sig: str, count: int) -> bool:
         return count >= self._threshold_for(sig) and sig not in self._suppressed
 

@@ -1245,6 +1245,8 @@ async def run_turn(
                     pass
                 if ok and tc.function.name in MUTATING_TOOLS:
                     _dirty = True
+                    if loop_detector is not None:
+                        loop_detector.note_mutation()
                 # Persist full tool I/O to the side-log at execution time so the
                 # UI can show what each tool (web_search, …) was called with and
                 # what it returned — fetched on demand, never in live context.
