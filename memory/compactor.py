@@ -79,6 +79,12 @@ def _count_tokens_approx(messages: list[dict]) -> int:
         content = m.get("content") or ""
         if m.get("tool_calls"):
             total += count_tokens_approx(json.dumps(m["tool_calls"]))
+        # Stored reasoning is replayed on the wire (turn_setup.normalize_api_messages
+        # sends _reasoning_content as reasoning_content), so it is prompt too.
+        # Leaving it out let thinking sessions overflow n_ctx with no compaction.
+        for key in ("reasoning_content", "_reasoning_content"):
+            if rc := m.get(key):
+                total += count_tokens_approx(str(rc))
         if isinstance(content, list):
             for part in content:
                 if isinstance(part, dict):

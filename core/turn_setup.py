@@ -118,6 +118,37 @@ def _drop_unanswered_tool_calls(api_messages: list[dict]) -> list[dict]:
     return out
 
 
+def _repair_broken_tool_arguments(messages: list[dict]) -> list[dict]:
+    """Replace tool-call arguments that are not valid JSON with "{}".
+
+    A call cut off at the output-token cap keeps its broken arguments in
+    history once the truncation retries run out. llama-server re-parses the
+    arguments of every history message and rejects the whole request with a
+    500 ("Failed to parse tool call arguments as JSON"), which the endpoint
+    logic then reads as a dead server. The tool result that follows already
+    tells the model what went wrong, so the arguments themselves carry nothing.
+    """
+    out = []
+    for m in messages:
+        calls = m.get("tool_calls") if m.get("role") == "assistant" else None
+        if calls:
+            fixed = []
+            for c in calls:
+                fn = c.get("function") if isinstance(c, dict) else None
+                args = fn.get("arguments") if isinstance(fn, dict) else None
+                if isinstance(args, str):
+                    try:
+                        json.loads(args)
+                    except ValueError:
+                        logger.warning("history: tool call %s has broken JSON arguments "
+                                       "(%d chars) - sending {} instead", fn.get("name"), len(args))
+                        c = {**c, "function": {**fn, "arguments": "{}"}}
+                fixed.append(c)
+            m = {**m, "tool_calls": fixed}
+        out.append(m)
+    return out
+
+
 def normalize_api_messages(messages: list[dict], config=None) -> list[dict]:
     """Strip internal keys and apply model-quirk fixups to produce API-ready messages.
 
@@ -150,6 +181,7 @@ def normalize_api_messages(messages: list[dict], config=None) -> list[dict]:
         merged_content = "\n\n".join(m["content"] for m in sys_msgs if m.get("content"))
         api_messages = [{**sys_msgs[0], "content": merged_content}] + rest
     api_messages = _drop_unanswered_tool_calls(api_messages)
+    api_messages = _repair_broken_tool_arguments(api_messages)
     # Trailing assistant without tool_calls = unintentional prefill; reject by
     # most APIs (and always incompatible with enable_thinking). Strip it.
     if api_messages and api_messages[-1].get("role") == "assistant" and not api_messages[-1].get("tool_calls"):
