@@ -245,6 +245,21 @@ class TestStreamResponseClean:
         # on_token sees raw chunks; final content is cleaned
         assert tokens == ["hello ", "<|channel|>noise"]
 
+    async def test_reasoning_text_logged_at_debug_only(self, caplog):
+        """Full reasoning goes to the log at DEBUG, and not at INFO."""
+        import logging
+        chunks = (self._mock_chunk(reasoning="which side "), self._mock_chunk(reasoning="is wrong?"),
+                  self._mock_chunk(content="ok", finish="stop"))
+        with caplog.at_level(logging.INFO, logger="agent.core.streaming"):
+            await _stream_response(self._make_client(*chunks), self._make_config(), [], [],
+                                   on_token=lambda t: None)
+        assert "reasoning_text" not in caplog.text
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="agent.core.streaming"):
+            await _stream_response(self._make_client(*chunks), self._make_config(), [], [],
+                                   on_token=lambda t: None)
+        assert 'reasoning_text="which side is wrong?"' in caplog.text
+
 
 class _HangingStream:
     """Async stream that yields one chunk then blocks forever — simulates a

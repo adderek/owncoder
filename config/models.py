@@ -922,6 +922,10 @@ class AgentConfig:
     narration_fallback: bool = True
     auto_detect_ctx: bool = True
     think_level: str = "normal"
+    # Hint when a test file is edited after a failing test run with no code edited since:
+    # the move that fixes a wrong test also hides a wrong implementation. Off until
+    # measured (models-test docs/req/2026-11-26-lg-tdd-gap-mutant.md).
+    test_edit_hint: bool = False
     vision: str = "auto"  # auto | on | off — bridged onto config.llm (see LLMConfig.vision)
     # Stream-wedge detection knobs; bridged onto config.llm by the loader
     # (mirrors LLMConfig — [agent] is the TOML section users set these in).

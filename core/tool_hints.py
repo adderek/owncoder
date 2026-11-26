@@ -56,16 +56,80 @@ _shell_nav_calls = 0
 _ATTEMPT_REPEAT_HINT = 3
 
 
-def reset_tool_hints() -> None:
+# Test-edit hint (agent.test_edit_hint): off unless reset_tool_hints() turns it on.
+_test_edit_hint = False
+_tests_red = False              # the last test run failed
+_code_edited_since_red = False  # a non-test file changed after that failure
+
+_MUTATING = ("edit_file", "write_file", "patch_file", "replace_text", "replace_symbol", "undo_file")
+_TEST_RUNNERS = ("pytest", "unittest", "nose2", "tox", "nox")
+
+
+def reset_tool_hints(test_edit_hint: bool = False) -> None:
     """Clear per-session state (session start, tests)."""
-    global _grep_calls, _shell_nav_calls
+    global _grep_calls, _shell_nav_calls, _test_edit_hint, _tests_red, _code_edited_since_red
     _read_counts.clear()
     _read_compactions.clear()
     _fired.clear()
     _grep_calls = 0
     _shell_nav_calls = 0
+    _test_edit_hint = bool(test_edit_hint)
+    _tests_red = False
+    _code_edited_since_red = False
     from agent.core import attempt_ledger
     attempt_ledger.reset()
+
+
+def _is_test_path(path: str) -> bool:
+    p = path.replace("\\", "/")
+    base = p.rsplit("/", 1)[-1]
+    return ("/tests/" in f"/{p}" or base.startswith("test_") or base.endswith("_test.py")
+            or base == "conftest.py")
+
+
+def _is_test_run(tool_name: str, args: dict) -> bool:
+    if tool_name == "run_tests":
+        return True
+    if tool_name != "run_argv":
+        return False
+    words = " ".join(str(a) for a in (args.get("argv") or []))
+    return any(r in words for r in _TEST_RUNNERS)
+
+
+def _mutated_paths(tool_name: str, args: dict) -> list[str]:
+    if tool_name == "edit_file":
+        chunks = args.get("chunks")
+        if isinstance(chunks, list):
+            return [str(c.get("path")) for c in chunks if isinstance(c, dict) and c.get("path")]
+    p = args.get("path") or args.get("file")
+    return [str(p)] if p else []
+
+
+def _test_edit_hints(tool_name: str, args: dict, result: dict) -> list[str]:
+    """Test file edited after a red run with no code touched since. The edit is right
+    when the test was wrong and hides a bug when the code was; ask which, once per path."""
+    global _tests_red, _code_edited_since_red
+    if _is_test_run(tool_name, args):
+        if tool_name == "run_tests":
+            _tests_red = result.get("ok") is False
+        else:
+            _tests_red = result.get("returncode") not in (0, None)
+        _code_edited_since_red = False
+        return []
+    if tool_name not in _MUTATING:
+        return []
+    out = []
+    for path in _mutated_paths(tool_name, args):
+        if not _is_test_path(path):
+            _code_edited_since_red = True
+        elif _tests_red and not _code_edited_since_red and _once(f"test-edit:{path}"):
+            out.append(
+                f"[tool-hint] {path} edited after a failing test run, code untouched. Check the "
+                "spec: which side is wrong? If the test's expectation was wrong, fix the expected "
+                "value and keep the failing case. Do not change its inputs until it no longer "
+                "tells right behaviour from wrong; if the code was wrong, fix the code."
+            )
+    return out
 
 
 def _shell_nav_command(args: dict) -> str:
@@ -240,4 +304,6 @@ def tool_hints(tool_name: str, args: dict, result: dict) -> list[str]:
                 f"affected region, so unrelated parts of the file cannot be lost in a rewrite."
             )
 
+    if _test_edit_hint:
+        hints.extend(_test_edit_hints(tool_name, args, result))
     return hints

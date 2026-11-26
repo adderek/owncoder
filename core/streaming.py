@@ -848,5 +848,9 @@ async def _stream_response(client, config: "Config", api_messages, tools, on_tok
         finish_reason, len(full_content), len(full_reasoning),
         n_tool_calls, stream_seconds, gen_seconds,
     )
+    # The text itself, not just its length: without it a run cannot be read back as
+    # "checked the spec" vs "fitted the test to the code" (models-test, 2026-11-26).
+    if full_reasoning and logger.isEnabledFor(logging.DEBUG):
+        logger.debug("_stream_response: reasoning_text=%s", json.dumps(full_reasoning, ensure_ascii=False))
 
     return finish_reason, full_content, tool_calls, full_reasoning

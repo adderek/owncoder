@@ -73,6 +73,10 @@ class Agent:
             asm_store = data_provider.get_asm_store()
 
         self.config = config
+        # Hint state starts here, not only in set_session_id(): `agent run` never calls
+        # that, so a flag set only there was silently off for every one-shot run.
+        from agent.core.tool_hints import reset_tool_hints
+        reset_tool_hints(test_edit_hint=bool(getattr(config.agent, "test_edit_hint", False)))
         # `/fastweb` arms direct web access for the next user turn only.
         self._fast_web_armed = False
         self._llm_defaults: dict = {
@@ -321,7 +325,7 @@ class Agent:
             from agent.tools.files.hint import reset_session_hints
             reset_session_hints()
             from agent.core.tool_hints import reset_tool_hints
-            reset_tool_hints()
+            reset_tool_hints(test_edit_hint=bool(getattr(self.config.agent, "test_edit_hint", False)))
             from agent.core import context_state
             context_state.reset()
         except Exception:

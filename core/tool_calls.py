@@ -667,6 +667,9 @@ def _maybe_add_tool_hints(tool_name: str, args: dict, result: dict) -> dict:
         from agent.core.tool_hints import tool_hints
         hints = tool_hints(tool_name, args, result)
         if hints:
+            # One line per fired hint, so a run's log shows which hints the model saw.
+            for h in hints:
+                logger.info("tool-hint fired after %s: %s", tool_name, h[:160])
             result = dict(result)
             result["_hints"] = list(result.get("_hints") or []) + hints
     except Exception:
