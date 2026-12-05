@@ -115,6 +115,14 @@ class TestSystemPaths:
     def test_system_config_is_readable(self):
         assert d("/etc/hosts").max is pp.Access.READ
 
+    def test_removable_media_is_a_whole_tree(self):
+        """A udisks mount under /run/media is data, grantable as a directory;
+        the rest of /run stays per-file."""
+        got = d("/run/media/u/BIG/archive")
+        assert got.max is pp.Access.WRITE and not got.exact_only
+        assert d("/run/user/1000/something").exact_only
+        assert d("/run/user/1000/bus").max is pp.Access.NONE
+
     def test_proc_and_sys_are_per_file(self):
         assert d("/proc/cpuinfo").exact_only
         assert d("/sys/class/net/eth0/address").exact_only

@@ -302,6 +302,10 @@ _SYSTEM: tuple[Rule, ...] = (
     Rule("/run/user/*/bus", Access.NONE, "session bus", Scope.OUTSIDE,
          no_override=True),
     Rule("/run/**", Access.READ, "runtime state", Scope.OUTSIDE, exact_only=True),
+    # udisks mounts removable and secondary disks here: user data, not runtime
+    # state. Reach still needs a [[security.grant_ceiling]] entry like any
+    # other path outside the project.
+    Rule("/run/media/**", Access.WRITE, "removable media", Scope.OUTSIDE),
     Rule("/var/run/**", Access.READ, "runtime state", Scope.OUTSIDE,
          exact_only=True),
 )
