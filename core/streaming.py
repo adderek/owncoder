@@ -54,6 +54,9 @@ def build_streamed_choice(finish_reason, full_content, raw_tool_calls, reasoning
         finish_reason=finish_reason,
     )
 
+# finish_reason reported when the repetition guard cut the reasoning stream.
+REASONING_CUT = "reasoning_repetition"
+
 # Repetition guard: break stream if last N content/reasoning chunks are identical
 _REPEAT_WINDOW = 10
 _REPEAT_THRESHOLD = 6
@@ -61,6 +64,13 @@ _REPEAT_THRESHOLD = 6
 # whitespace, so the word-based repetition guard never fires; 120 stays above
 # legitimate horizontal rules / separator lines.
 _CHAR_RUN_LIMIT = 120
+# A run of a short or letterless token (`10`, `]`, `+`, `0,`) is ordinary in
+# reasoning about code and data: `mul 10 10 10 10 10 10`, `[1 [2 [3]]] ] ] ]`, an
+# RPN string `2 2 2 2 2 2 + + + + +`. At the word threshold of 6 these cut the
+# reasoning of models working in a prefix-notation language (models-test
+# novel-lang-xl, 2026-12-06: 9 of 16 sessions ended on such a cut). Such tokens
+# need a much longer run to count as a loop.
+_SHORT_TOKEN_THRESHOLD = 40
 
 _NARRATION_PHRASES = [
     "i'll apply", "i will apply", "let me apply",
@@ -275,20 +285,22 @@ def _repetition_guard(content: str, threshold: int = _REPEAT_THRESHOLD) -> bool:
     words = content.split()
     if len(words) < threshold:
         return False
-    # Check the trailing chunk for repeated token runs
-    tail = words[-threshold:]
-    if len(set(tail)) == 1:
-        return True
-    # Also check runs of the same token
+    # Runs of the same token; short or letterless tokens need a longer run.
     run_count = 1
     for i in range(len(words) - 1, 0, -1):
         if words[i] == words[i - 1]:
             run_count += 1
-            if run_count >= threshold:
+            if run_count >= _token_run_threshold(words[i], threshold):
                 return True
         else:
             run_count = 1
     return False
+
+
+def _token_run_threshold(word: str, threshold: int) -> int:
+    if len(word) <= 2 or not any(c.isalpha() for c in word):
+        return max(threshold, _SHORT_TOKEN_THRESHOLD)
+    return threshold
 
 
 def _strip_text_tool_calls(text: str) -> str:
@@ -718,7 +730,11 @@ async def _stream_response(client, config: "Config", api_messages, tools, on_tok
                     except Exception:
                         logger.exception("on_reasoning callback failed")
                 if _repetition_guard("".join(reasoning_parts)):
-                    logger.warning("Repeating reasoning content detected — breaking stream")
+                    logger.warning("Repeating reasoning content detected — breaking stream "
+                                   "(tail: %r)", "".join(reasoning_parts)[-160:])
+                    # Tells run_turn the call was cut, not answered: with no
+                    # content and no tool call it would otherwise end the turn.
+                    finish_reason = REASONING_CUT
                     break
             if delta.content:
                 if t_first_token is None:

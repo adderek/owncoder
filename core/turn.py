@@ -14,7 +14,7 @@ from openai import APIConnectionError, APIError, APITimeoutError, BadRequestErro
 
 from .prompts import _build_call_kwargs, apply_prompt_hints, _log_llm_request
 from .tool_calls import _tool_result_message, _FakeToolCall, execute_tool, _parse_raw_tool_calls
-from .streaming import _stream_response, _strip_tool_blocks, _is_narrating_tool_use, _has_unexecuted_agent_exec, _has_pseudo_tool_tag, _mark_unexecuted_agent_exec, _has_fake_tool_summary, _has_harness_marker, _unexecuted_tool_names, _gpu_slot, build_streamed_choice, StreamStalledError
+from .streaming import _stream_response, _strip_tool_blocks, _is_narrating_tool_use, _has_unexecuted_agent_exec, _has_pseudo_tool_tag, _mark_unexecuted_agent_exec, _has_fake_tool_summary, _has_harness_marker, _unexecuted_tool_names, _gpu_slot, build_streamed_choice, StreamStalledError, REASONING_CUT
 from .cache_tracker import check_cache, mark_request
 from .history_ops import (
     _merge_consecutive_assistants, _collapse_tool_rounds, _truncate_large_messages,
@@ -43,6 +43,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Placeholder kept in history in place of a reply the answer check rejected.
+_MAX_REASONING_CUTS = 3
+_REASONING_CUT_NOTE = (
+    "Your previous reasoning was stopped because it started repeating itself, and "
+    "nothing from it was kept. Do not restart the whole analysis: take the next "
+    "concrete step now with a tool call, keeping the reasoning short.")
+_REASONING_CUT_PLACEHOLDER = "[removed: reasoning stopped by the repetition guard]"
 _ANSWER_DISCARDED = "[removed: reply rejected by answer check ({label}) — not shown to the user]"
 
 
@@ -460,6 +466,7 @@ async def run_turn(
     _error_streak = 0        # consecutive iterations where every tool call errored
     _prev_round_results: dict[str, str] = {}  # signature -> result, previous tool round
     _repeat_temperature: float | None = None  # sampling bump for the next request
+    reasoning_cut_count = 0  # re-runs after the repetition guard cut the reasoning
     _watch_cfg = getattr(config, "token_watch", None)
     _watch_retries = 0                 # token_watch retry actions taken this turn
     _watch_notes: dict[str, int] = {}  # token_watch note actions taken, per scenario
@@ -743,6 +750,28 @@ async def run_turn(
             turn_errors.record_model_outcome(config, "success")
             attempt_ledger.note_round(str(config.llm.model), len(turn_reasoning or ""))
             _repeat_temperature = None   # the bump buys one answered request
+            # The repetition guard cut the reasoning before any answer or tool
+            # call. Ending the turn on that empty reply stopped whole sessions
+            # (models-test novel-lang-xl 2026-12-06: 9 of 16). Re-run the call
+            # with a note instead, a bounded number of times.
+            if (getattr(choice, "finish_reason", None) == REASONING_CUT
+                    and not (getattr(msg, "content", None) or "").strip()
+                    and not getattr(msg, "tool_calls", None)
+                    and reasoning_cut_count < _MAX_REASONING_CUTS):
+                reasoning_cut_count += 1
+                _bump = float(getattr(loop_cfg, "repeat_temperature", 0.0) or 0.0)
+                _repeat_temperature = _bump if _bump > 0 else None
+                logger.warning("run_turn: reasoning cut by repetition guard — re-running %d/%d",
+                               reasoning_cut_count, _MAX_REASONING_CUTS)
+                _phase("reasoning_cut", f"re-running {reasoning_cut_count}/{_MAX_REASONING_CUTS}")
+                # An assistant placeholder keeps user/assistant alternation for
+                # templates that require it (the call may follow a user message).
+                messages = messages + [
+                    {"role": "assistant", "_source": "harness",
+                     "content": markers.mark(_REASONING_CUT_PLACEHOLDER)},
+                    _injected("reasoning cut", _REASONING_CUT_NOTE, _nudged=True),
+                ]
+                continue
             _watch_temperature = None
         except StreamStalledError as e:
             # Backend wedged mid-stream (e.g. a GPU/HSA lost-wakeup on the
