@@ -94,13 +94,22 @@ class LoopDetector:
         time, but the file it reads changed in between. Forget the repeats of
         non-mutating calls seen before the edit; identical edits stay counted,
         so re-applying the same edit still trips. Same-call-same-result loops
-        are caught separately (identical_repeat_error), and per_tool_call_cap
-        stays the absolute backstop.
+        are caught separately (identical_repeat_error).
+
+        The shell call cap also restarts here: it means "this many shell calls
+        with no edit in between". As an absolute per-turn count it stopped
+        long, productive sessions (models-test novel-lang-xl 2026-12-06: Qwen4
+        made 77 shell calls, 39 distinct, writing and testing eight files in
+        between, and the turn was ended at the cap). Other caps (web_search,
+        web_fetch) are budgets and stay absolute.
         """
+        from .attempt_ledger import SHELL_TOOLS
         from .turn_guards import MUTATING_TOOLS
         keep = lambda s: s.split(":", 1)[0].split("~", 1)[0] in MUTATING_TOOLS
         self._buf = [s for s in self._buf if keep(s)]
         self._near_buf = [s for s in self._near_buf if keep(s)]
+        for name in SHELL_TOOLS:
+            self._name_counts.pop(name, None)
 
     def triggered(self, sig: str, count: int) -> bool:
         return count >= self._threshold_for(sig) and sig not in self._suppressed

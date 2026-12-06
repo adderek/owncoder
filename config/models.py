@@ -378,7 +378,9 @@ class LoopGuardConfig:
         "web_search": 15,
         "web_fetch": 30,
         # Generous backstop: shell is most of a weak model's traffic, and the
-        # near-duplicate check below is what catches reworded repeats.
+        # near-duplicate check below is what catches reworded repeats. For
+        # shell tools the count restarts after each successful edit/write
+        # (LoopDetector.note_mutation): shell calls with no edit in between.
         "run_argv": 80,
     })
     # Shell near-duplicates (same command modulo numbers/hex/quotes/spacing,

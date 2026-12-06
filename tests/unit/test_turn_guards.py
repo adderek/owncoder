@@ -271,3 +271,19 @@ def test_call_kwargs_clamps_max_tokens():
     assert kw["max_tokens"] == 131072
     cfg.llm.max_output_tokens = 8192
     assert _build_call_kwargs(cfg)["max_tokens"] == 8192
+
+
+def test_shell_name_cap_restarts_after_edit():
+    """models-test novel-lang-xl 2026-12-06: 77 shell calls across eight files,
+    with writes in between, ended the turn at the absolute cap."""
+    d = LoopDetector(window=10, threshold=99,
+                     per_tool_call_cap={"run_argv": 3, "web_search": 3})
+    for _ in range(2):
+        assert d.name_capped("run_argv", d.observe_name("run_argv")) is False
+        d.observe_name("web_search")
+    d.note_mutation()
+    for _ in range(2):
+        assert d.name_capped("run_argv", d.observe_name("run_argv")) is False
+    assert d.name_capped("run_argv", d.observe_name("run_argv")) is True
+    # Budgets for other tools are not reset by an edit.
+    assert d.name_capped("web_search", d.observe_name("web_search")) is True
