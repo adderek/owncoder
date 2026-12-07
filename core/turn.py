@@ -49,6 +49,13 @@ _REASONING_CUT_NOTE = (
     "nothing from it was kept. Do not restart the whole analysis: take the next "
     "concrete step now with a tool call, keeping the reasoning short.")
 _REASONING_CUT_PLACEHOLDER = "[removed: reasoning stopped by the repetition guard]"
+# Loop guard: the first trip in a turn warns instead of ending the turn.
+_LOOP_WARN_PLACEHOLDER = "[not run: tool calls held back by the loop guard]"
+_LOOP_WARN_NOTE = (
+    "Those tool calls were not run: they repeat calls you already made ({summary}) "
+    "and the results will not change. Do not send them again. Use what you already "
+    "learned, change the file or the approach, and continue. If they come again, the "
+    "session will be stopped.")
 _ANSWER_DISCARDED = "[removed: reply rejected by answer check ({label}) — not shown to the user]"
 
 
@@ -467,6 +474,7 @@ async def run_turn(
     _prev_round_results: dict[str, str] = {}  # signature -> result, previous tool round
     _repeat_temperature: float | None = None  # sampling bump for the next request
     reasoning_cut_count = 0  # re-runs after the repetition guard cut the reasoning
+    loop_warned = False      # loop guard already warned once this turn
     _watch_cfg = getattr(config, "token_watch", None)
     _watch_retries = 0                 # token_watch retry actions taken this turn
     _watch_notes: dict[str, int] = {}  # token_watch note actions taken, per scenario
@@ -1163,6 +1171,23 @@ async def run_turn(
                             for _, _sig, _, _ in triggered:
                                 loop_detector.acknowledge(_sig)
                         if _try_escalate_loop_guard(_ack_triggered):
+                            continue
+                        # Warn once before stopping. Ending the turn at the first
+                        # trip lost productive sessions: models-test novel-lang-xl
+                        # 2026-12-07, Qwen4 ran its all-files test a third time with
+                        # no edit in between and the session ended with 6 of 8
+                        # functions failing. The calls are not run; a second trip
+                        # (the counts are kept) stops as before.
+                        if not loop_warned:
+                            loop_warned = True
+                            logger.warning("loop_guard: first trip this turn — warning instead of stopping")
+                            _phase("loop_guard_warn", summary)
+                            messages = messages + [
+                                {"role": "assistant", "_source": "harness",
+                                 "content": markers.mark(_LOOP_WARN_PLACEHOLDER)},
+                                _injected("loop guard", _LOOP_WARN_NOTE.format(summary=summary),
+                                          _nudged=True),
+                            ]
                             continue
                         note = markers.mark(turn_guards.loop_guard_stop_note(summary, triggered))
                         messages = messages + [{"role": "assistant", "content": note,

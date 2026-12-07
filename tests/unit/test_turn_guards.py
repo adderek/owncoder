@@ -212,7 +212,7 @@ async def test_name_cap_stops_rephrased_calls(monkeypatch):
     messages = [{"role": "system", "content": "x"}, {"role": "user", "content": "go"}]
     response, _ = await run_turn(messages, cfg, client)
     assert "loop guard" in response
-    assert client.chat.completions.calls == 4
+    assert client.chat.completions.calls == 5  # 4th trips the cap and is warned about; 5th stops
 
 
 # ── 429 endpoint cooldown ───────────────────────────────────────────────────
@@ -287,3 +287,40 @@ def test_shell_name_cap_restarts_after_edit():
     assert d.name_capped("run_argv", d.observe_name("run_argv")) is True
     # Budgets for other tools are not reset by an edit.
     assert d.name_capped("web_search", d.observe_name("web_search")) is True
+
+
+class _RepeatThenAnswer(_VaryingToolCompletions):
+    """Requests the tool until the loop-guard warning arrives, then answers."""
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.saw_warning = False
+
+    async def create(self, **kw):
+        if any("not run" in str(m.get("content")) for m in kw.get("messages", [])):
+            self.saw_warning = True
+            self.calls += 1
+            return _StubResponse(_StubChoice(content="Done."))
+        return await super().create(**kw)
+
+
+async def test_loop_guard_warns_once_and_the_turn_goes_on(monkeypatch):
+    """models-test novel-lang-xl 2026-12-07: the first trip ended a productive
+    session. Now it is a warning; the model may change course."""
+    cfg = _base_cfg()
+    cfg.loop_guard.error_streak_threshold = 0
+    cfg.loop_guard.per_tool_call_cap = {"web_search": 3}
+    ran = []
+
+    async def _ok(tc, config=None):
+        ran.append(tc)
+        return json.dumps({"results": ["x"]})
+
+    _stub_tools(monkeypatch, _ok)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=_RepeatThenAnswer("web_search")))
+    response, msgs = await run_turn(
+        [{"role": "system", "content": "x"}, {"role": "user", "content": "go"}], cfg, client)
+    assert client.chat.completions.saw_warning
+    assert response == "Done."
+    assert len(ran) == 2  # the call that tripped the cap was held back, not run
+    assert any(m.get("_injected_kind") == "loop guard" for m in msgs)
