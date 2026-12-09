@@ -957,6 +957,7 @@ class ModelEntry:
     base_url: str = "http://localhost:8080/v1"
     api_key: str = "local"
     model: str = ""
+    description: str = ""        # free-text note for humans, shown in model listings; never sent to the LLM
     ctx_window: int = 0          # 0 = auto (use backend-reported capacity)
     max_output_tokens: int = 4096
     temperature: float = 0.7

@@ -159,3 +159,19 @@ class TestConfigLayers:
         _write(d / "agent.testbox.yaml", "agent:\n  think_level: high\n")
         config = load_config()
         assert config.agent.think_level == "high"
+
+
+def test_model_description_parsed_from_yaml(tmp_path):
+    p = _write(tmp_path / "agent.yaml", """
+        models:
+          fast:
+            base_url: http://localhost:8080/v1
+            model: m
+            description: "szybki i dobry; długie łańcuchy"
+          plain:
+            base_url: http://localhost:8081/v1
+            model: n
+    """)
+    cfg = load_config(p)
+    assert cfg.model_entries["fast"].description == "szybki i dobry; długie łańcuchy"
+    assert cfg.model_entries["plain"].description == ""

@@ -758,8 +758,11 @@ def build_widget_classes(t) -> SimpleNamespace:
         def on_mount(self) -> None:
             from agent.config.registry import entry_tier
             dt = self.query_one("#models-table")
-            dt.add_columns("state", "name", "tier", "model", "ctx", "out")
+            from agent.core.model_control import short_description
             entries = getattr(self._config, "model_entries", None) or {}
+            _show_desc = any(short_description(x) for x in entries.values())
+            dt.add_columns("state", "name", "tier", "model", "ctx", "out",
+                           *(["description"] if _show_desc else []))
             for name in sorted(entries):
                 e = entries[name]
                 if getattr(e, "dimensions", 0):  # embeddings — not toggleable chat entries
@@ -769,6 +772,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                     getattr(e, "model", "") or "—",
                     f"{e.ctx_window // 1024}k" if e.ctx_window >= 1024 else str(e.ctx_window),
                     f"{e.max_output_tokens // 1024}k" if e.max_output_tokens >= 1024 else str(e.max_output_tokens),
+                    *([short_description(e)] if _show_desc else []),
                     key=name,
                 )
 

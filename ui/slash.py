@@ -559,6 +559,7 @@ def _render_models_table(config: "Config", probe: bool = True):
     ✓ (served), red ✗ (endpoint up but model missing, or endpoint unreachable).
     """
     from rich.table import Table
+    from rich.markup import escape as rich_escape
 
     entries = config.model_entries
     roles_rev: dict[str, list[str]] = {}
@@ -609,6 +610,10 @@ def _render_models_table(config: "Config", probe: bool = True):
     tbl.add_column("$/in", justify="right", no_wrap=True)
     tbl.add_column("$/out", justify="right", no_wrap=True)
     tbl.add_column("roles/tags", style="dim")
+    from agent.core.model_control import short_description
+    _show_desc = any(short_description(e) for e in entries.values())
+    if _show_desc:
+        tbl.add_column("description", style="italic", no_wrap=True)
 
     from agent.config.registry import entry_tier
     from agent.core.model_control import entry_status
@@ -653,6 +658,7 @@ def _render_models_table(config: "Config", probe: bool = True):
             ctx_str, out_str, temp_str, params_str, tps_str, ok_str,
             local_str, think_str,
             cost_in_str, cost_out_str, badge_str,
+            *([rich_escape(short_description(e))] if _show_desc else []),
         )
 
     return tbl

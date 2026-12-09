@@ -339,3 +339,27 @@ def test_models_table_honours_assume_available(monkeypatch):
     missing_line = next(ln for ln in lines if ln.startswith("missing"))
     assert "✓" in assumed_line and "✗" not in assumed_line
     assert "✗" in missing_line
+
+
+def test_models_table_description_column():
+    from io import StringIO
+    from rich.console import Console
+    from agent.ui.slash import _render_models_table
+
+    def render(cfg):
+        buf = StringIO()
+        Console(file=buf, width=400, no_color=True).print(_render_models_table(cfg, probe=False))
+        return buf.getvalue()
+
+    cfg = Config()
+    cfg.model_entries = {
+        "a": ModelEntry(model="m1", description="fast and good"),
+        "b": ModelEntry(model="m2"),
+    }
+    cfg.model_roles = {"default": "a"}
+    out = render(cfg)
+    assert "description" in out and "fast and good" in out
+
+    cfg.model_entries["a"].description = ""
+    out = render(cfg)
+    assert "description" not in out  # absent everywhere -> layout unchanged

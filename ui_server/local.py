@@ -571,6 +571,7 @@ class LocalUIServer:
             rows.append({
                 "name": name,
                 "model": model,
+                "description": str(getattr(e, "description", "") or ""),
                 "base_url": getattr(e, "base_url", "") or "",
                 "tier": entry_tier(e),
                 # Endpoint location (local / remote-LAN / cloud), distinct from

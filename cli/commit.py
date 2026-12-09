@@ -346,6 +346,11 @@ def _print_model_list(console, registry, gpu_pool: list[str], probe: bool = True
     table.add_column("tps", justify="right", no_wrap=True)
     table.add_column("cfg", justify="right", no_wrap=True)
     table.add_column("gpu", justify="center", no_wrap=True)
+    from rich.markup import escape as rich_escape
+    from agent.core.model_control import short_description
+    _show_desc = any(short_description(registry.get(n)) for n in registry.names())
+    if _show_desc:
+        table.add_column("description", style="italic", no_wrap=True)
     for name in registry.names():
         entry = registry.get(name)
         rec = stats.get(name, {})
@@ -357,6 +362,8 @@ def _print_model_list(console, registry, gpu_pool: list[str], probe: bool = True
         if probe:
             cells.extend(_live_cells(entry, live))
         cells.extend([tags, measured, declared, gpu_mark])
+        if _show_desc:
+            cells.append(rich_escape(short_description(entry)))
         table.add_row(*cells)
     console.print(table)
     if probe:

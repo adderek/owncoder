@@ -62,6 +62,12 @@ def save_model_enabled(config, entry_name: str, enabled: bool) -> tuple[bool, st
     return ok, msg
 
 
+def short_description(entry, width: int = 40) -> str:
+    """Human-only entry description, single-line, truncated to *width* chars."""
+    d = " ".join(str(getattr(entry, "description", "") or "").split())
+    return d if len(d) <= width else d[: max(width - 1, 1)] + "…"
+
+
 def entry_status(config, entry_name: str, entry) -> str:
     """One-word status for display: 'off' (disabled), 'cool' (failure cooldown),
     '' (normal)."""
