@@ -595,6 +595,15 @@ class LocalUIServer:
                 "cost_out_per_1k": getattr(e, "cost_out_per_1k", 0.0) or 0.0,
                 "reliability": reliability,
                 "tps": tps,
+                # Declared facts for the details view (0 / None = not set).
+                "params_b": getattr(e, "params_b", 0.0) or 0.0,
+                "declared_tps": getattr(e, "tokens_per_sec", 0.0) or 0.0,
+                "temperature": getattr(e, "temperature", None),
+                "think_budget": getattr(e, "think_budget", None),
+                "vision": getattr(e, "vision", "") or "",
+                "intelligence_index": getattr(e, "intelligence_index", 0.0) or 0.0,
+                "coding_index": getattr(e, "coding_index", 0.0) or 0.0,
+                "agentic_index": getattr(e, "agentic_index", 0.0) or 0.0,
             })
         try:
             from agent.core.model_mode import _ORDER as modes

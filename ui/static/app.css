@@ -259,6 +259,21 @@ aside.resizing { transition: none; }   /* no lag while dragging */
 .mrow .mtier { color: var(--dimmer); }
 .mrow .mid { color: var(--dimmer); overflow: hidden; text-overflow: ellipsis;
              white-space: nowrap; flex: 1; }
+.mrow .mname { cursor: pointer; flex-shrink: 0; max-width: 45%; }  /* the details toggle; never squeezed away */
+.mrow .msel { min-width: 48px; flex-shrink: 1; }  /* give way in a narrow drawer so buttons stay on screen */
+.mrow .mbtn { flex-shrink: 0; }
+/* Human description under a model row: one line, full text in the tooltip and
+   the details block (click the name or the line). */
+.mdesc { color: var(--dimmer); font-style: italic; padding: 0 6px 3px 19px; cursor: pointer;
+         overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mdesc.off { opacity: .5; }
+.mdet { display: grid; grid-template-columns: max-content 1fr; gap: 1px 10px;
+        margin: 0 6px 6px 19px; padding: 4px 8px; border-left: 2px solid var(--border);
+        color: var(--dim); }
+.mdet .mdet-desc { grid-column: 1 / -1; color: var(--fg); font-style: italic;
+                   white-space: pre-wrap; margin-bottom: 3px; }
+.mdet .mdk { color: var(--dimmer); }
+.mdet .mdv { overflow-wrap: anywhere; }
 .mbtn { background: var(--panel2); border: 1px solid var(--border); color: var(--dim);
         font-size: 10px; padding: 1px 7px; border-radius: 5px; cursor: pointer; }
 .msel { background: var(--panel2); border: 1px solid var(--border); color: var(--dim);

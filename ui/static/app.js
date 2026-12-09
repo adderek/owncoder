@@ -1835,6 +1835,44 @@ async function modelAction(payload) {
   loadModels(true);
 }
 
+// Model rows whose details block is open; survives the 2 s poll re-render.
+const modelsOpen = new Set();
+
+// Details block for one model row: the human description in full, then every
+// declared and measured fact the server sends. Rows left out when unset.
+function modelDetails(e) {
+  const t = e.tps || {};
+  const rows = [
+    ['model', e.model],
+    ['endpoint', e.base_url],
+    ['location', e.location],
+    ['tier', e.tier],
+    ['ctx', e.ctx ? e.ctx.toLocaleString('en-US').replace(/,/g, ' ') : ''],
+    ['max out', e.out ? e.out.toLocaleString('en-US').replace(/,/g, ' ') : ''],
+    ['params', e.params_b ? e.params_b + 'B' : ''],
+    ['thinking', e.thinking ? 'yes' + (e.think_budget != null ? ', budget ' + e.think_budget : '') : ''],
+    ['temperature', e.temperature != null && !e.embeddings ? String(e.temperature) : ''],
+    ['vision', e.vision],
+    ['tok/s declared', e.declared_tps ? String(e.declared_tps) : ''],
+    ['tok/s measured', t.tps_ewma ? '↓' + Math.round(t.tps_ewma) +
+      (t.in_tps_ewma ? '  ↑' + Math.round(t.in_tps_ewma) : '') +
+      ' (' + (t.samples || 0) + ' samples)' : ''],
+    ['indices', [['intel', e.intelligence_index], ['coding', e.coding_index],
+                 ['agentic', e.agentic_index]]
+      .filter(x => x[1]).map(x => x[0] + ' ' + x[1]).join(', ')],
+    ['cost/1k', (e.cost_in_per_1k || e.cost_out_per_1k) ?
+      '↑$' + e.cost_in_per_1k + ' ↓$' + e.cost_out_per_1k : ''],
+    ['tags', (e.tags || []).join(', ')],
+    ['reliability 24h', e.reliability && e.reliability.total ?
+      e.reliability.success + ' ok / ' + e.reliability.failure + ' fail / ' +
+      e.reliability.rate_limited + ' rate-limited' : ''],
+  ].filter(r => r[1]);
+  return '<div class="mdet">' +
+    (e.description ? '<div class="mdet-desc">' + esc(e.description) + '</div>' : '') +
+    rows.map(r => '<span class="mdk">' + esc(r[0]) + '</span><span class="mdv">' +
+      esc(r[1]) + '</span>').join('') + '</div>';
+}
+
 async function loadModels(silent) {
   if (!foldOpen('modelsfold')) return;
   const el = document.getElementById('modelsbody');
@@ -1912,7 +1950,7 @@ async function loadModels(silent) {
       const t = e.tps || {};
       h += '<div class="mrow ' + esc(e.status) + (e.active ? ' active' : '') +
         (running ? ' busy' : '') + '"' +
-        ' title="' + esc(e.model + '\n' + e.base_url +
+        ' title="' + esc((e.description ? e.description + '\n\n' : '') + e.model + '\n' + e.base_url +
           (e.ctx ? '\nctx: ' + e.ctx.toLocaleString() +
             (e.out ? '  max out: ' + e.out.toLocaleString() : '') : '') +
           ((e.cost_in_per_1k || e.cost_out_per_1k) ?
@@ -1922,7 +1960,8 @@ async function loadModels(silent) {
           tpsTip(t) +
           (e.tags.length ? '\ntags: ' + e.tags.join(', ') : '')) + '">' +
         '<span class="mst"></span>' +
-        '<span class="mname">' + (e.active ? '▸ ' : '') + esc(e.name) + '</span>' +
+        '<span class="mname" data-mdet="' + esc(e.name) + '" title="details">' +
+          (modelsOpen.has(e.name) ? '▾ ' : (e.active ? '▸ ' : '')) + esc(e.name) + '</span>' +
         '<span class="mtier">[' + esc(e.tier) + ']</span>' +
         '<span class="mid">' + esc(e.model) + '</span>' +
         '<span class="mrun" title="requests in flight"><span class="mrun-dot"></span>' +
@@ -1952,6 +1991,10 @@ async function loadModels(silent) {
           (off ? '1' : '') + '">' + (off ? 'enable' : 'disable') + '</button>' +
         (off ? '<button class="mbtn" data-save="' + esc(e.name) + '" title="persist THIS model as disabled for future sessions (model_state.json) — one entry, not the whole group">keep off</button>' : '') +
         '</div>';
+      if (modelsOpen.has(e.name)) h += modelDetails(e);
+      else if (e.description) h += '<div class="mdesc' + (off ? ' off' : '') +
+        '" data-mdet="' + esc(e.name) + '" title="' + esc(e.description) + '">' +
+        esc(e.description) + '</div>';
       }
     }
     // Skip the DOM write entirely when nothing changed — a poll landing on an
@@ -1985,6 +2028,11 @@ async function loadModels(silent) {
       modelAction({action: 'toggle_bulk', entries: b.dataset.bulk.split(','),
                    enabled: b.dataset.en === '1'})));
     el.querySelectorAll('[data-setup]').forEach(b => b.addEventListener('click', openSetupView));
+    el.querySelectorAll('[data-mdet]').forEach(x => x.addEventListener('click', () => {
+      const n = x.dataset.mdet;
+      if (modelsOpen.has(n)) modelsOpen.delete(n); else modelsOpen.add(n);
+      loadModels(true);
+    }));
     document.getElementById('modesel').addEventListener('change', (ev) =>
       modelAction({action: 'mode', mode: ev.target.value}));
   } catch (e) { el.textContent = 'failed: ' + e; }

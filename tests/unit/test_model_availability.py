@@ -363,3 +363,26 @@ def test_models_table_description_column():
     cfg.model_entries["a"].description = ""
     out = render(cfg)
     assert "description" not in out  # absent everywhere -> layout unchanged
+
+
+def test_models_overview_carries_description_and_declared_facts(tmp_path, monkeypatch):
+    """The HTTP UI models panel renders description + details from this JSON."""
+    from types import SimpleNamespace
+    from agent.ui_server.local import LocalUIServer
+
+    monkeypatch.setenv("HOME", str(tmp_path))  # keep metrics lookups off the real home
+    cfg = Config()
+    cfg.model_entries = {
+        "a": ModelEntry(model="m1", description="fast and good", params_b=35.0,
+                        tokens_per_sec=115, thinking=True, think_budget=2048,
+                        agentic_index=48),
+        "b": ModelEntry(model="m2"),
+    }
+    cfg.model_roles = {"default": "a"}
+    srv = LocalUIServer.__new__(LocalUIServer)
+    srv._agent = SimpleNamespace(config=cfg)
+    rows = {r["name"]: r for r in srv.models_overview()["entries"]}
+    a, b = rows["a"], rows["b"]
+    assert a["description"] == "fast and good"
+    assert (a["params_b"], a["declared_tps"], a["think_budget"], a["agentic_index"]) == (35.0, 115, 2048, 48)
+    assert b["description"] == "" and b["params_b"] == 0.0 and b["think_budget"] is None
