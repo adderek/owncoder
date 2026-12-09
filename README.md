@@ -15,6 +15,8 @@ sessions that stay coherent through notes, recall and context compaction.
 Docs: <https://adderek.github.io/owncoder/>. Screenshots in this file come from a demo sandbox
 driven by a scripted fake model (`website/tools/shots*.py`), not from a real model run.
 
+Capability is not authorization. Potential misuse is not sufficient reason to prohibit a capability.
+
 ## Interfaces
 
 | Interface | Start with |
