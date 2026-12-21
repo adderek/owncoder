@@ -759,6 +759,12 @@ async def _stream_response(client, config: "Config", api_messages, tools, on_tok
                         tc_acc[idx]["function"]["name"] += tc_delta.function.name
                     if tc_delta.function.arguments:
                         tc_acc[idx]["function"]["arguments"] += tc_delta.function.arguments
+    except openai.APIError as e:
+        # The server failed after it had begun sending a tool call. run_turn needs
+        # to know: some gateways hide an unparsable call behind a generic 5xx.
+        if tc_acc:
+            e.tool_call_started = True
+        raise
     finally:
         _ms_dec("main", _endpoint, _model)
 

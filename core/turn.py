@@ -186,6 +186,18 @@ def _is_tool_call_parse_error(exc: BaseException) -> bool:
     return "parse tool call" in low or "tool call arguments as json" in low
 
 
+def _is_tool_call_rejected_by_gateway(exc: BaseException) -> bool:
+    """True when a gateway hides an unparsable tool call behind a generic error.
+
+    Tiiny's gateway drops the engine's "unparsed peg-native output" and sends
+    `502 proxy_error "Upstream chat stream failed"` inside the 200 stream. The
+    same text also reports a crashed instance, so it only counts once the stream
+    had begun a tool call (flag set in streaming._stream_response).
+    """
+    return (getattr(exc, "tool_call_started", False)
+            and "upstream chat stream failed" in str(exc).lower())
+
+
 def _is_model_not_found(exc: BaseException) -> bool:
     """True for a 400 whose body says the endpoint does not serve the model id
     we asked for (e.g. llama.cpp/router restarted with a different alias).
@@ -970,6 +982,26 @@ async def run_turn(
                     "_injected_kind": "tool retry",
                 }]
                 continue
+            # Same failure seen through a gateway that hides the parser's message.
+            # Repeating the request unchanged mostly gives the same broken call
+            # (observed on Ornith-1.0-35B: a doubled </parameter>, or a second
+            # write_file without its content), so say what to do differently.
+            if _is_tool_call_rejected_by_gateway(e) and toolparse_retry_count < 2:
+                toolparse_retry_count += 1
+                logger.warning("tool call rejected by the server (attempt %d): %s — "
+                               "asking for a well-formed one", toolparse_retry_count, e)
+                _phase("tool_parse_retry", f"{toolparse_retry_count}/2")
+                messages = messages + [{
+                    "role": "user",
+                    "content": (
+                        "The server could not parse your last tool call, so nothing was "
+                        "executed. Send it again as exactly one tool call: include every "
+                        "required parameter, and open and close each parameter once. Make "
+                        "any further calls in later turns."
+                    ),
+                    "_injected_kind": "tool retry",
+                }]
+                continue
             # A dropped socket or a request timeout is not evidence the endpoint
             # is down. The server may have been mid-generation when the client
             # gave up (router reload, closed keep-alive, a LAN switch) — observed
@@ -1018,8 +1050,8 @@ async def run_turn(
             turn_errors.clear_endpoint_cooldown(config)
             if self_retry_count < 1:
                 self_retry_count += 1
-                logger.warning("no failover target for %s — cleared its cooldown, retrying the only "
-                               "endpoint once", config.llm.base_url)
+                logger.warning("no failover target for %s (%s) — cleared its cooldown, retrying the only "
+                               "endpoint once", config.llm.base_url, e)
                 _phase("self_retry", "no alternative — retrying the only endpoint")
                 await asyncio.sleep(1.0)
                 continue

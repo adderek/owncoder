@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from openai import APIConnectionError
+from openai import APIConnectionError, APIError
 
 import agent.config.model_probe as model_probe
 from agent.config import Config
@@ -183,3 +183,78 @@ def test_turn_errors_exposes_the_cooldown_clear(monkeypatch):
     assert model_probe.is_rate_limited("http://probe.test/v1", "m1") is True
     turn_errors.clear_endpoint_cooldown(cfg)
     assert model_probe.is_rate_limited("http://probe.test/v1", "m1") is False
+
+
+# --- a gateway that hides an unparsable tool call behind a generic 502 (Tiiny) ---
+
+def _gateway_502() -> APIError:
+    msg = "Upstream chat stream failed"
+    return APIError(msg, httpx.Request("POST", "http://test/v1/chat/completions"),
+                    body={"code": 502, "type": "proxy_error", "message": msg})
+
+
+def _chunk(**delta):
+    fields = {"content": None, "reasoning_content": None, "tool_calls": None, **delta}
+    return SimpleNamespace(usage=None, choices=[SimpleNamespace(
+        delta=SimpleNamespace(**fields), finish_reason=None, logprobs=None)])
+
+
+_TOOL_CHUNK = _chunk(tool_calls=[SimpleNamespace(
+    index=0, id="c1", function=SimpleNamespace(name="write_file", arguments='{"path": "a'))])
+
+
+class _StreamClient:
+    """Each script entry is one streamed reply: chunks, then an exception or the end."""
+
+    def __init__(self, *script):
+        self.script, self.requests = list(script), []
+        self.chat = SimpleNamespace(completions=self)
+        self.base_url = "http://test/v1"
+
+    async def create(self, **kw):
+        self.requests.append(kw["messages"])
+        reply = self.script.pop(0)
+
+        async def stream():
+            for item in reply:
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        return stream()
+
+
+def _injected(messages) -> bool:
+    return "could not parse your last tool call" in str(messages[-1].get("content"))
+
+
+async def _run_streamed(monkeypatch, *script):
+    cfg = _cfg()
+    cfg.failover.enabled = False
+    _no_sleep(monkeypatch)
+    _stub_tools(monkeypatch)
+    client = _StreamClient(*script)
+    try:
+        return (await run_turn(_MESSAGES, cfg, client, on_token=lambda _t: None))[0], client
+    except NoUsableModelError as e:
+        return e, client
+
+
+async def test_502_during_a_tool_call_asks_for_a_well_formed_call(monkeypatch):
+    out, client = await _run_streamed(monkeypatch, [_TOOL_CHUNK, _gateway_502()], [_chunk(content="done")])
+    assert out == "done"
+    assert len(client.requests) == 2
+    assert _injected(client.requests[1])
+
+
+async def test_502_without_a_tool_call_stays_an_endpoint_failure(monkeypatch):
+    out, client = await _run_streamed(
+        monkeypatch, [_chunk(reasoning_content="hm"), _gateway_502()], [_chunk(content="done")])
+    assert out == "done"            # the plain retry of the only endpoint
+    assert not _injected(client.requests[1])
+
+
+async def test_tool_call_502_retries_are_bounded(monkeypatch):
+    out, client = await _run_streamed(monkeypatch, *[[_TOOL_CHUNK, _gateway_502()] for _ in range(10)])
+    assert isinstance(out, NoUsableModelError)
+    # two retries with the hint, one plain retry of the only endpoint, then surface
+    assert len(client.requests) == 4
