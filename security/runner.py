@@ -36,6 +36,10 @@ class SandboxUnavailable(RuntimeError):
     """No suitable sandbox backend is installed."""
 
 
+class NetworkRefused(SandboxUnavailable):
+    """The command asked for network and cannot get an isolated one."""
+
+
 class SandboxMaskIncomplete(SandboxUnavailable):
     """The secret-mask / write-deny scan could not cover the whole tree.
 
@@ -148,6 +152,8 @@ def select_backend() -> str:
 _PASTA_DNS = "169.254.1.53"     # forwarded to the host's first nameserver
 _PASTA_OK: bool | None = None
 _PASTA_WARNED = False
+_PASTA_PROBLEM = ""             # why the probe failed, for the refusal text
+_REFUSAL_SHOWN = False
 _RESOLV_CONF: Path | None = None
 
 
@@ -165,20 +171,73 @@ def _pasta_argv(host_ports: tuple[int, ...] = ()) -> list[str]:
 
 
 def _pasta_usable() -> bool:
-    global _PASTA_OK
+    global _PASTA_OK, _PASTA_PROBLEM
     if _PASTA_OK is None:
+        if not shutil.which("pasta"):
+            return False        # not cached: installing it needs no restart
         _PASTA_OK = False
-        if shutil.which("pasta"):
-            try:
-                r = subprocess.run(_pasta_argv() + ["--", "/bin/true"],
-                                   capture_output=True, timeout=10)
-                _PASTA_OK = r.returncode == 0
-                if not _PASTA_OK:
-                    logger.warning("pasta present but not functional: %s",
-                                   r.stderr.decode("utf-8", "replace").strip()[:200])
-            except Exception as e:
-                logger.warning("pasta probe failed: %s", e)
+        try:
+            r = subprocess.run(_pasta_argv() + ["--", "/bin/true"],
+                               capture_output=True, timeout=10)
+            _PASTA_OK = r.returncode == 0
+            if not _PASTA_OK:
+                _PASTA_PROBLEM = (r.stderr.decode("utf-8", "replace").strip()[:200]
+                                  or f"exit code {r.returncode}")
+        except Exception as e:
+            _PASTA_PROBLEM = str(e)[:200]
+        if not _PASTA_OK:
+            logger.warning("pasta present but not functional: %s", _PASTA_PROBLEM)
     return _PASTA_OK
+
+
+def network_refusal(backend: str | None = None) -> str | None:
+    """Why a networked command would be refused now, and who can change that;
+    None when it would run."""
+    if not policy.is_configured():
+        return None
+    mode = getattr(policy.get().cfg, "network_isolation", "netns")
+    if mode in ("auto", "host"):
+        return None
+    if backend is None:
+        try:
+            backend = select_backend()
+        except SandboxUnavailable:
+            return None         # nothing runs at all; that error says so itself
+    if backend == "bwrap":
+        if _pasta_usable():
+            return None
+        if shutil.which("pasta"):
+            why = f"`pasta` is installed but does not work here: {_PASTA_PROBLEM}"
+            fix = "fix `pasta`, then restart the agent"
+        else:
+            why = "the program `pasta` is not installed"
+            fix = ("install the package `passt` (Debian/Ubuntu: sudo apt install passt | "
+                   "Fedora: sudo dnf install passt | Arch: sudo pacman -S passt); "
+                   "no restart needed")
+    elif backend == "firejail":
+        why = "the firejail backend cannot isolate the network"
+        fix = "install the packages `bubblewrap` and `passt`, then restart the agent"
+    else:
+        return None             # backend "none": the user turned isolation off
+    return (
+        "Network refused: this command asked for network access, but " + why + ". "
+        "Without it the command would share the host's network and reach services on "
+        "127.0.0.1, so it was not run. Commands that do not ask for network still work.\n"
+        "Who can change this: only the user of this machine, outside the agent. Either "
+        + fix + "; or accept the shared host network by setting "
+        "security.network_isolation = \"host\" in the user config (~/.config/agent/) and "
+        "restarting the agent. The agent cannot change it and a project config cannot loosen "
+        "it: do not retry or work around it, tell the user.")
+
+
+def _tell_user(text: str) -> None:
+    """Once per process, on the user's screen: the model may not relay it."""
+    global _REFUSAL_SHOWN
+    if _REFUSAL_SHOWN:
+        return
+    _REFUSAL_SHOWN = True
+    from agent import ui_notice
+    ui_notice.emit(text)
 
 
 def _netns_resolv_conf() -> Path:
@@ -200,17 +259,18 @@ def _netns_resolv_conf() -> Path:
 def _use_netns(network: bool, backend: str) -> bool:
     """Whether this networked bwrap command gets its own namespace via pasta."""
     global _PASTA_WARNED
-    if not network or backend != "bwrap":
+    if not network:
         return False
-    mode = getattr(policy.get().cfg, "network_isolation", "auto")
-    if mode == "host":
+    refusal = network_refusal(backend)
+    if refusal is not None:
+        audit.record("run.network_refused", backend=backend)
+        _tell_user(refusal)
+        raise NetworkRefused(refusal)
+    if (backend != "bwrap"
+            or getattr(policy.get().cfg, "network_isolation", "netns") == "host"):
         return False
     if _pasta_usable():
         return True
-    if mode == "netns":
-        raise SandboxUnavailable(
-            "security.network_isolation = \"netns\" but pasta (package passt) is "
-            "not installed or not functional; refusing a networked command.")
     if not _PASTA_WARNED:
         _PASTA_WARNED = True
         logger.warning(
@@ -1081,14 +1141,29 @@ def _firejail_argv(argv: list[str], *, cwd: Path, network: bool,
 
 
 def config_network(config) -> bool:
-    """security.network == "on" for *config* (None → off)."""
+    """Whether a command that did not itself ask for network (hook, [verify],
+    lint, scanner) gets it: security.network is "on" for *config* (None → off).
+
+    When the network would be refused these run offline instead of failing —
+    most never needed it, and a refused blocking hook would deny every tool.
+    """
     sec = getattr(config, "security", None) if config is not None else None
-    return getattr(sec, "network", "off") == "on"
+    return getattr(sec, "network", "off") == "on" and _network_or_offline()
+
+
+def _network_or_offline() -> bool:
+    refusal = network_refusal()
+    if refusal is None:
+        return True
+    _tell_user("Hooks, checks and scanners run without network. " + refusal)
+    return False
 
 
 def policy_network() -> bool:
-    """security.network == "on" in the active sandbox policy."""
-    return policy.is_configured() and getattr(policy.get().cfg, "network", "off") == "on"
+    """config_network for the active sandbox policy."""
+    return (policy.is_configured()
+            and getattr(policy.get().cfg, "network", "off") == "on"
+            and _network_or_offline())
 
 
 def run_shell(cmd: str, **kw) -> RunResult:
@@ -1136,6 +1211,7 @@ def run(
         if cwd_path != pol.root:
             raise ValueError(f"cwd escapes project root: {cwd_path}")
     backend = select_backend()
+    netns = _use_netns(network, backend)
     seccomp_fd: int | None = None
     # One walk feeds both the binds and the before-snapshot for _sweep_replaced.
     if backend in ("bwrap", "firejail"):
@@ -1145,7 +1221,6 @@ def run(
         overlays = None
         deny_before = _deny_snapshot(_write_deny_paths(pol.root)
                                      + _grant_overlays(pol.root)[0])
-    netns = _use_netns(network, backend)
     seccomp_file: str | None = None
     if backend == "bwrap" and netns:
         # pasta closes inherited fds, so the filter cannot ride in as one: it

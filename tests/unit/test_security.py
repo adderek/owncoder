@@ -1549,11 +1549,56 @@ class TestNetworkIsolation:
         cfg.network_isolation = "netns"
         with pytest.raises(sec_runner.SandboxUnavailable):
             sec_runner._use_netns(True, "bwrap")
+        with pytest.raises(sec_runner.NetworkRefused):
+            sec_runner._use_netns(True, "firejail")     # shares the host's too
         monkeypatch.setattr(sec_runner, "_pasta_usable", lambda: True)
         assert sec_runner._use_netns(True, "bwrap") is True
         cfg.network_isolation = "host"
         assert sec_runner._use_netns(True, "bwrap") is False
-        cfg.network_isolation = "auto"
+
+    def test_refusal_is_the_default_and_says_who_can_change_it(self, project, monkeypatch):
+        from agent import ui_notice
+        shown = []
+        monkeypatch.setattr(ui_notice, "emit", lambda t, **k: shown.append(t))
+        monkeypatch.setattr(sec_runner, "_REFUSAL_SHOWN", False)
+        monkeypatch.setattr(sec_runner, "_PASTA_OK", None)
+        monkeypatch.setattr(sec_runner, "select_backend", lambda: "bwrap")
+        monkeypatch.setattr(sec_runner.shutil, "which", lambda n: None)
+        assert sec_policy.get().cfg.network_isolation == "netns"
+        for _ in range(2):
+            with pytest.raises(sec_runner.NetworkRefused) as e:
+                sec_runner.run(["true"], network=True)
+        for part in ("not installed", "passt", "only the user", "network_isolation",
+                     "~/.config/agent/", "do not retry"):
+            assert part in str(e.value)
+        assert shown == [str(e.value)]                  # the user sees it once
+
+    def test_missing_pasta_is_rechecked(self, project, monkeypatch):
+        monkeypatch.setattr(sec_runner, "_PASTA_OK", None)
+        monkeypatch.setattr(sec_runner.shutil, "which", lambda n: None)
+        assert not sec_runner._pasta_usable()
+        assert sec_runner._PASTA_OK is None
+
+    def test_broken_pasta_is_reported_as_broken(self, project, monkeypatch):
+        import subprocess as sp
+        monkeypatch.setattr(sec_runner, "_PASTA_OK", None)
+        monkeypatch.setattr(sec_runner.shutil, "which", lambda n: "/usr/bin/" + n)
+        monkeypatch.setattr(sec_runner.subprocess, "run", lambda *a, **k: sp.CompletedProcess(
+            a, 1, b"", b"no /dev/net/tun"))
+        msg = sec_runner.network_refusal("bwrap")
+        assert "does not work here: no /dev/net/tun" in msg and "not installed" not in msg
+
+    def test_commands_that_did_not_ask_run_offline(self, project, monkeypatch):
+        from types import SimpleNamespace as NS
+        from agent.core import hooks
+        cfg = sec_policy.get().cfg
+        monkeypatch.setattr(cfg, "network", "on")
+        monkeypatch.setattr(sec_runner, "_REFUSAL_SHOWN", True)
+        monkeypatch.setattr(sec_runner, "select_backend", lambda: "bwrap")
+        for usable in (False, True):
+            monkeypatch.setattr(sec_runner, "_pasta_usable", lambda: usable)
+            assert sec_runner.policy_network() is usable
+            assert hooks._network(NS(security=cfg)) is usable
 
     def test_project_layer_cannot_loosen(self):
         from agent.config.loader import _security_narrows

@@ -50,6 +50,13 @@ if [ "$PLATFORM" = linux ] && ! have bwrap && ! have firejail; then
   Debian/Ubuntu: sudo apt install bubblewrap | Fedora: sudo dnf install bubblewrap"
 fi
 
+if [ "$PLATFORM" = linux ] && ! have pasta; then
+    warn "pasta not found.
+  It gives sandboxed commands a network isolated from this machine; without it
+  web search, web fetch and commands that ask for network are refused.
+  Debian/Ubuntu: sudo apt install passt | Fedora: sudo dnf install passt"
+fi
+
 # ── uv ──────────────────────────────────────────────────────────────────────
 if ! have uv; then
     say "uv not found — installing it from https://astral.sh/uv ..."

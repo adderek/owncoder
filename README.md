@@ -62,7 +62,8 @@ This sets up WSL2 if needed and runs the Linux installer inside it. Keep project
 filesystem, not under `/mnt/c/`.
 
 Prerequisites: `git` (required); `ripgrep` (optional, faster search); `bubblewrap` or `firejail`
-on Linux (the command sandbox; without one the shell and web tools refuse to run). Upgrade with
+on Linux (the command sandbox; without one the shell and web tools refuse to run); `passt` on Linux
+(isolated network; without it web tools and networked commands are refused). Upgrade with
 `uv tool upgrade owncoder`. Both `owncoder` and `agent` are installed and are the same program.
 More: [install](https://adderek.github.io/owncoder/install/).
 

@@ -33,7 +33,7 @@ network         = "off"    # off | on
 
 `require_sandbox` defaults to true: with no backend available the agent refuses host execution instead of silently running unconfined. A project-level `agent.toml` can only tighten these settings, never loosen them, so a cloned repository cannot switch the sandbox off.
 
-Network access can be enabled per command (`network = "on"`). With `network_isolation = "auto"` such a command gets its own network namespace through `pasta` when installed: internet and LAN work, host loopback services do not.
+Network access can be enabled per command (`network = "on"`). Such a command gets its own network namespace through `pasta` (package `passt`): internet and LAN work, host loopback services do not. Without `pasta` it is refused, with a message saying why and who can change it; web search and fetch are refused too, while hooks and checks run offline. To accept the shared host network instead, set `network_isolation = "host"` in your user config (`"auto"` shares it only when `pasta` is missing). A project config cannot loosen this.
 
 Paths outside the project need an explicit grant (the Access panel, the `request_path_access` tool, `/paths`). In your user config you can set a `[[security.grant_ceiling]]` list: every grant must lie under one of those entries, and a read-only entry can never become read-write. `/sandbox` shows the sandbox limits and what the last scan cost; `/paths check <path>` explains a verdict.
 

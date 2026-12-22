@@ -128,8 +128,8 @@ async def _run(hook: "HookConfig", env: dict, cwd: str | None,
 
 
 def _network(config: "Config | None") -> bool:
-    sec = getattr(config, "security", None) if config is not None else None
-    return getattr(sec, "network", "off") == "on"
+    from agent.security import runner
+    return runner.config_network(config)
 
 
 def _attribute(config: "Config | None", event: str, hook: "HookConfig", out: str) -> str:

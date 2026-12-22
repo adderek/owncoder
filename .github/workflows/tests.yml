@@ -29,7 +29,7 @@ jobs:
       - name: Sandbox backend
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap libseccomp2
+          sudo apt-get install -y -q bubblewrap libseccomp2 passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-user --unshare-pid --ro-bind / / -- true
 

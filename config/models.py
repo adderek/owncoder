@@ -603,14 +603,14 @@ class SecurityConfig:
     require_sandbox: bool = True
     network: str = "off"
     # How network="on" is given to a bwrap command (security/runner.py):
-    #   "auto"  — own network namespace via pasta (passt) when installed: the
-    #             internet and LAN work, the host's loopback services, its own
-    #             LAN-IP listeners and abstract sockets (X11) do not; DNS is
-    #             forwarded to the host resolver. No pasta → host network + a
-    #             one-time warning.
-    #   "netns" — as auto, but no pasta → network commands are refused.
+    #   "netns" — own network namespace via pasta (passt): the internet and
+    #             LAN work, the host's loopback services, its own LAN-IP
+    #             listeners and abstract sockets (X11) do not; DNS is forwarded
+    #             to the host resolver. No pasta → network commands are refused
+    #             with an explanation; hooks and checks run offline.
+    #   "auto"  — as netns, but no pasta → host network + a one-time warning.
     #   "host"  — share the host network namespace (pre-2026-11 behaviour).
-    network_isolation: str = "auto"
+    network_isolation: str = "netns"
     cpu_seconds: int = 20
     wall_seconds: int = 30
     # Heap cap per sandboxed process (RLIMIT_DATA). 512 MB is under what a V8

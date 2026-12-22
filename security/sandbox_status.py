@@ -41,8 +41,13 @@ def run_sandbox_command(config, arg: str = "") -> str:
     timeout = mask_scan.effective_timeout(
         getattr(cfg, "mask_scan_timeout_s", mask_scan.DEFAULT_TIMEOUT_S))
     clamped = "" if max_matches == configured_max else f", clamped from {configured_max}"
+    refusal = runner.network_refusal()
+    net = getattr(cfg, "network", "off")
+    if net == "on" and refusal:
+        net = f"on, but refused — {refusal}"
     lines += [
         f"backend      {backend}",
+        f"network      {net}  (isolation: {getattr(cfg, 'network_isolation', 'netns')})",
         f"root         {pol.root}",
         f"time budget  {timeout:g}s  (security.mask_scan_timeout_s)",
         f"match limit  {max_matches}  (security.mask_scan_max_matches{clamped}; "

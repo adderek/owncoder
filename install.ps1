@@ -77,7 +77,7 @@ Write-Step "Using WSL distribution: $Distro"
 if ($LASTEXITCODE -ne 0) {
     Write-Step 'Installing curl and git inside the distribution...'
     & wsl.exe -d $Distro -e bash -lc `
-        'sudo apt-get update && sudo apt-get install -y curl git ripgrep bubblewrap'
+        'sudo apt-get update && sudo apt-get install -y curl git ripgrep bubblewrap passt'
     if ($LASTEXITCODE -ne 0) {
         Write-Fail 'Could not install prerequisites. Open the Linux shell and install curl and git yourself, then re-run.'
         exit 1
