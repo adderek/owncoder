@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import tempfile
 import time
 from pathlib import Path
 
@@ -29,6 +30,12 @@ def coord_dir(working_dir: str | os.PathLike) -> Path:
 
 def _agents_dir(working_dir: str | os.PathLike) -> Path:
     return coord_dir(working_dir) / "agents"
+
+
+def _planted(d: Path) -> bool:
+    """`.coord/` is writable from the sandbox. A symlink there would aim the
+    host's beacon writes and prune deletes at a directory of its choice."""
+    return d.is_symlink() or d.parent.is_symlink()
 
 
 def agent_id(agent: str = "owncoder") -> str:
@@ -52,6 +59,8 @@ def heartbeat(
     """Write/refresh this process's beacon. Returns the agent id, or None on error."""
     try:
         d = _agents_dir(working_dir)
+        if _planted(d):
+            return None
         d.mkdir(parents=True, exist_ok=True)
         aid = agent_id(agent)
         path = d / f"{aid}.json"
@@ -73,9 +82,15 @@ def heartbeat(
             "updated": now,
             "note": note,
         }
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(rec))
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{aid}-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(rec))
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+        except BaseException:
+            os.unlink(tmp)
+            raise
         return aid
     except Exception:
         return None
@@ -89,7 +104,7 @@ def list_active(
 ) -> list[dict]:
     """Return beacons fresh within *ttl* (and, on this host, with a live pid)."""
     d = _agents_dir(working_dir)
-    if not d.exists():
+    if not d.exists() or _planted(d):
         return []
     me = agent_id(self_agent)
     now = time.time()
@@ -116,7 +131,7 @@ def list_active(
 def prune(working_dir: str | os.PathLike, ttl: int = PRUNE_SECONDS) -> int:
     """Delete beacon files older than *ttl* (or whose local pid is dead). Returns count."""
     d = _agents_dir(working_dir)
-    if not d.exists():
+    if not d.exists() or _planted(d):
         return 0
     now = time.time()
     removed = 0

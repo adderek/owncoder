@@ -38,6 +38,16 @@ def _no_real_background_compile(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _security_policy_does_not_leak():
+    """A test that calls policy.setup() must not decide the project root for
+    whichever test runs next — results would depend on file order."""
+    from agent.security import path_grants, policy
+    saved, grants = policy._policy, list(path_grants._grants)
+    yield
+    policy._policy, path_grants._grants = saved, grants
+
+
+@pytest.fixture(autouse=True)
 def _fresh_probe_cache():
     """Endpoint probe answers must not leak between tests.
 

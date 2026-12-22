@@ -127,9 +127,10 @@ def graph_build_asm(**_kwargs) -> dict:
         return {"error": "ASM store is empty. Run analyze_asm on a file first."}
 
     out_path = graph_main._asm_graph_path()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w") as f:
-        json.dump(graph, f)
+    try:
+        graph_main.write_graph(out_path, graph)
+    except (OSError, ValueError) as e:
+        return {"error": f"cannot write {out_path}: {e}"}
     graph_main.invalidate_caches()
 
     functions = sum(1 for n in graph["nodes"] if n.get("type") == "asm_function")

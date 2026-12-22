@@ -3800,7 +3800,7 @@ async def _run_analyze_asm(ui: "_HttpUI", cfg, arg: str, pub) -> None:
 
     set_ui_progress_cb(_progress)
     try:
-        result = await asyncio.to_thread(lambda: analyze_asm(**kwargs))
+        result = await asyncio.to_thread(lambda: analyze_asm(**kwargs, _from_user=True))
     except Exception as exc:
         pub({"type": "sys", "error": True, "text": f"analyze-asm failed: {exc}"})
         return

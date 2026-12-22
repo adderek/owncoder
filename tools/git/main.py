@@ -43,34 +43,8 @@ def _repo_dir(repo: str | None) -> tuple[str | None, str | None]:
 
 
 def _untrusted_git_dir(target: Path, root: Path) -> bool:
-    """True when *target*'s git dir may hold a config the agent wrote.
-
-    Only the root `.git` (and what lives under it, e.g. submodule dirs in
-    `.git/modules/`) was there before the agent and is read-only in the
-    sandbox. A `sub/.git` made by `git init` in a command, or a gitfile
-    pointing into the tree, carries a config the agent chose — filter
-    drivers, gpg.program, core.pager — so git for it runs sandboxed.
-    """
-    dotgit = target / ".git"
-    if dotgit.is_file():
-        try:
-            line = dotgit.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            return True
-        if not line.startswith("gitdir:"):
-            return True
-        gitdir = Path(line[len("gitdir:"):].strip())
-        if not gitdir.is_absolute():
-            gitdir = target / gitdir
-        gitdir = gitdir.resolve()
-    elif dotgit.is_dir():
-        gitdir = dotgit.resolve()
-    else:
-        return False    # git walks up to an enclosing repo
-    trusted = root / ".git"
-    if gitdir == trusted or trusted in gitdir.parents:
-        return False
-    return gitdir == root or root in gitdir.parents
+    """See host_git.untrusted_git_dir."""
+    return _hg.untrusted_git_dir(target, root)
 
 
 # Read-only git must not execute anything configured by the repository:
@@ -89,8 +63,15 @@ def _run_git(*args: str, cwd: str | None = None, timeout: float = 30.0) -> tuple
     # never collides with the user's own git in the same tree.
     import os
     root = Path(_working_dir()).resolve()
-    if Path(cwd).resolve() != root and _untrusted_git_dir(Path(cwd).resolve(), root):
-        return _run_git_sandboxed(args, cwd, timeout)
+    target = Path(cwd).resolve()
+    if target != root:
+        from agent.security import policy as _sec_policy
+        # With a sandbox available every nested repo goes through it: a
+        # background command could swap `.git` between this check and git's
+        # own lookup.
+        if _sec_policy.is_configured() or (
+                root in target.parents and _untrusted_git_dir(target, root)):
+            return _run_git_sandboxed(args, str(target), timeout)
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     try:
         result = subprocess.run(
@@ -113,9 +94,11 @@ def _run_git_sandboxed(args, cwd: str, timeout: float) -> tuple[str, str, int]:
         from agent.security import policy as _sec_policy, runner as _runner
         if not _sec_policy.is_configured():
             return "", "git refused: repo config is untrusted and no sandbox is configured", 1
+        # -C, not cwd: a granted repo outside the root is bound into the
+        # sandbox, but the runner only accepts a cwd under the root.
         r = _runner.run(["env", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0",
-                         *_hg.argv(*args)],
-                        cwd=cwd, timeout=int(timeout))
+                         *_hg.argv("-C", cwd, *args)],
+                        timeout=int(timeout))
     except Exception as e:   # SandboxUnavailable and friends
         return "", f"git refused: sandbox unavailable for untrusted repo: {e}", 1
     if r.timed_out:
@@ -156,6 +139,18 @@ def git_diff(staged: bool = False, path: str | None = None, repo: str | None = N
     cwd, err = _repo_dir(repo)
     if err:
         return {"error": err}
+    diff, withheld, err = collect_diff(cwd, staged, path)
+    if err:
+        return {"error": err}
+    result = {"diff": diff, "staged": staged}
+    if withheld:
+        result["withheld"] = withheld
+    return result
+
+
+def collect_diff(cwd: str | None, staged: bool,
+                 path: str | None = None) -> tuple[str, list[str], str | None]:
+    """(diff, withheld secret files, error) for the work tree at *cwd*."""
     base = ["diff", *_DIFF_SAFE, "--no-renames"]
     if staged:
         base.append("--cached")
@@ -165,7 +160,7 @@ def git_diff(staged: bool = False, path: str | None = None, repo: str | None = N
     # literal pathspec; --no-renames keeps a renamed secret under its own name.
     names, stderr, rc = _run_git(*base, "--name-only", "-z", *scope, cwd=cwd)
     if rc != 0:
-        return {"error": stderr or "git diff failed"}
+        return "", [], stderr or "git diff failed"
     withheld = [n for n in names.split("\0") if n and is_read_protected(n)]
     if withheld:
         scope = scope or ["--"]
@@ -174,11 +169,8 @@ def git_diff(staged: bool = False, path: str | None = None, repo: str | None = N
         scope += [f":(exclude,literal){n}" for n in withheld]
     stdout, stderr, rc = _run_git(*base, *scope, cwd=cwd)
     if rc != 0 and stderr:
-        return {"error": stderr}
-    result = {"diff": stdout, "staged": staged}
-    if withheld:
-        result["withheld"] = withheld
-    return result
+        return "", withheld, stderr
+    return stdout, withheld, None
 
 
 @register(
@@ -211,6 +203,12 @@ def git_log(path: str | None = None, n: int = 10, format: str = "oneline",
     cwd, err = _repo_dir(repo)
     if err:
         return {"error": err}
+    # Arguments arrive as the model sent them; "-output=<file>" here would
+    # become git's --output option and write that file on the host.
+    try:
+        n = max(1, int(n))
+    except (TypeError, ValueError):
+        return {"error": f"n must be an integer, got {n!r}"}
     _allowed_formats = {"oneline", "short", "medium", "full", "fuller"}
     safe_format = format if format in _allowed_formats else "oneline"
     args = [
@@ -251,6 +249,11 @@ def git_blame(
     cwd, err = _repo_dir(repo)
     if err:
         return {"error": err}
+    try:
+        start_line = int(start_line) if start_line else None
+        end_line = int(end_line) if end_line else None
+    except (TypeError, ValueError):
+        return {"error": "start_line and end_line must be integers"}
     args = ["blame", "--porcelain", "--no-textconv"]
     if start_line and end_line:
         args += [f"-L{start_line},{end_line}"]

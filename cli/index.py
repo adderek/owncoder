@@ -581,7 +581,9 @@ def cmd_index_daemon_start(args, config):
         # Stale PID — clean it up.
         pid_file.unlink(missing_ok=True)
 
-    cmd = [sys.executable, "-m", "agent.main", "index", "--watch"]
+    # -P: the daemon's cwd is the project; without it `-m` puts that first on
+    # sys.path and a project file named like any module runs on the host.
+    cmd = [sys.executable, "-P", "-m", "agent.main", "index", "--watch"]
     if getattr(args, "languages", None):
         cmd += ["--languages", args.languages]
 

@@ -92,7 +92,8 @@ def _start_relay(cfg, log) -> bool:
         log(f"  cannot start relay for {cfg.url}: no token_file in config")
         return False
     cmd = [
-        sys.executable, "-m", "agent.notify.relay_server",
+        # -P: never import from the cwd, which is the project (see cli/index.py)
+        sys.executable, "-P", "-m", "agent.notify.relay_server",
         "--port", str(port),
         "--token-file", str(Path(token_file).expanduser()),
     ]

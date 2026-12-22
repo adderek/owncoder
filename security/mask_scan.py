@@ -141,6 +141,7 @@ def scan(
     max_matches: int,
     prune: "frozenset[str] | set[str] | None" = None,
     dir_sets: "frozenset[str] | set[str]" = frozenset(),
+    match_absolute: bool = False,
 ) -> ScanResult:
     """Walk *root* once and match every glob set in *sets*.
 
@@ -150,6 +151,8 @@ def scan(
     directory names — checked before pruning, so a nested `.git` is found even
     though the walk never descends into it. Returns partial matches with
     ``stats.incomplete`` set when the time budget or the match limit ran out.
+    *match_absolute* also tries each glob on the absolute path — for a tree
+    that is itself part of a rule's path (a grant of ``~/.config``).
     """
     root_s = str(root)
     compiled = {
@@ -187,7 +190,8 @@ def scan(
                     rel = relbase + dn
                     hit = False
                     for name, rx in dir_active:
-                        if rx.match(dn) or rx.match(rel):
+                        if (rx.match(dn) or rx.match(rel)
+                                or (match_absolute and rx.match(f"{dirpath}/{dn}"))):
                             matches[name].append(Path(dirpath, dn))
                             total += 1
                             hit = True
@@ -208,7 +212,8 @@ def scan(
                         break
                 rel = relbase + fn
                 for name, rx in active:
-                    if rx.match(fn) or rx.match(rel):
+                    if (rx.match(fn) or rx.match(rel)
+                            or (match_absolute and rx.match(f"{dirpath}/{fn}"))):
                         matches[name].append(Path(dirpath, fn))
                         total += 1
                 if total > max_matches:

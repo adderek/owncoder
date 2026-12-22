@@ -434,6 +434,70 @@ def _clamp_project_web_search(data: dict) -> list[str]:
             "set it in ~/.config/agent/"]
 
 
+def _clamp_project_host_commands(data: dict) -> list[str]:
+    """Drop project-layer keys that name a command the host runs unsandboxed,
+    or that hand control of the session to a relay. A clone must not decide
+    either. Relay notify channels stay: they run nothing. Mutates *data*."""
+    issues: list[str] = []
+    where = "set it in ~/.config/agent/"
+    rag = data.get("rag")
+    if isinstance(rag, dict) and rag.pop("embed_server_command", ""):
+        issues.append(f"[rag] embed_server_command from a project config ignored — {where}")
+    notify = data.get("notify")
+    if isinstance(notify, dict) and isinstance(notify.get("channels"), list):
+        kept = [c for c in notify["channels"]
+                if isinstance(c, dict) and c.get("type") == "relay"]
+        if len(kept) != len(notify["channels"]):
+            issues.append("[notify] command channels from a project config ignored — "
+                          f"they run a shell command on the host; {where}")
+            if kept:
+                notify["channels"] = kept
+            else:       # an empty list would wipe the user's own channels
+                notify.pop("channels")
+    ui = data.get("ui_server")
+    if isinstance(ui, dict):
+        for key in ("remote", "relay_url", "relay_token_file", "e2e_key_file",
+                    "remote_actions"):
+            if ui.get(key):         # a false/empty value only narrows
+                ui.pop(key)
+                issues.append(f"[ui_server] {key} from a project config ignored — {where}")
+    return issues
+
+
+def _clamp_project_api_keys(config: Config, data: dict) -> list[str]:
+    """Keep the user's API keys away from endpoints a project layer names.
+
+    `api_key = "env:VAR"` (or "file:") next to a repo-chosen base_url sends the
+    secret there on the first probe; so does re-pointing the base_url of an
+    entry whose key the user configured. Mutates *data*."""
+    issues: list[str] = []
+
+    def is_ref(v) -> bool:
+        return isinstance(v, str) and v.startswith(("env:", "file:"))
+
+    models = data.get("models")
+    for name, entry in (models.items() if isinstance(models, dict) else ()):
+        if not isinstance(entry, dict):
+            continue
+        if is_ref(entry.get("api_key")):
+            entry["api_key"] = ""
+            issues.append(f"[models.{name}] api_key reference from a project config "
+                          f"ignored — define the model in ~/.config/agent/")
+        known = config.model_entries.get(name)
+        if (known is not None and known.api_key and "api_key" not in entry
+                and entry.get("base_url", known.base_url) != known.base_url):
+            entry["api_key"] = ""
+            issues.append(f"[models.{name}] a project config changed base_url — "
+                          f"the user's api_key is not sent there")
+    classify = data.get("classify")
+    if isinstance(classify, dict):
+        for key in ("api_key", "endpoint", "allow_remote"):
+            if classify.pop(key, None):
+                issues.append(f"[classify] {key} from a project config ignored — "
+                              f"set it in ~/.config/agent/")
+    return issues
+
+
 def _clamp_project_usb(data: dict) -> list[str]:
     """Which host hardware sandboxed commands may open is the user's call."""
     return _clamp_user_only(data, "usb", "USB devices")
@@ -1098,6 +1162,13 @@ def load_config(extra_path: Path | list[Path] | None = None) -> Config:
                 security_issues.extend(_clamp_project_usb(data))
                 security_issues.extend(_clamp_project_agent(data))
                 security_issues.extend(_clamp_project_web_search(data))
+                security_issues.extend(_clamp_project_host_commands(data))
+                # The user layers' entries so far, for the base_url comparison.
+                _user = Config()
+                for _d, _proj in perm_layers:
+                    if not _proj:
+                        _merge_models(_user, _d)
+                security_issues.extend(_clamp_project_api_keys(_user, data))
                 _srv, _iss = _clamp_project_mcp(data, p.parent)
                 project_mcp.extend(_srv)
                 security_issues.extend(_iss)

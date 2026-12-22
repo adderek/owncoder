@@ -16,11 +16,15 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 PREFIX: tuple[str, ...] = (
     "--no-pager",
     "-c", "core.fsmonitor=false",
     "-c", "core.hooksPath=/dev/null",
+    # A directory with HEAD/objects/refs/config is a repository to git even
+    # without `.git`; the sandbox can lay one out anywhere in the tree.
+    "-c", "safe.bareRepository=explicit",
     "-c", "log.showSignature=false",
     "-c", "status.submoduleSummary=false",
     "-c", "diff.submodule=short",
@@ -30,6 +34,7 @@ PREFIX: tuple[str, ...] = (
 PREFIX_WITH_HOOKS: tuple[str, ...] = (
     "--no-pager",
     "-c", "core.fsmonitor=false",
+    "-c", "safe.bareRepository=explicit",
     "-c", "log.showSignature=false",
     "-c", "status.submoduleSummary=false",
     "-c", "diff.submodule=short",
@@ -86,3 +91,59 @@ def run(args: Sequence[str], *, cwd=None, timeout: float = 30.0,
     return subprocess.run(
         argv(*args, hooks=hooks), cwd=cwd, timeout=timeout, env=env(),
         capture_output=capture_output, text=text, **kw)
+
+
+def _gitdir(dotgit: Path) -> Path | None:
+    """The git dir a `.git` entry names, resolved. None when unreadable."""
+    if dotgit.is_dir():
+        return dotgit.resolve()
+    try:
+        line = dotgit.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    return (dotgit.parent / line[len("gitdir:"):].strip()).resolve()
+
+
+def untrusted_git_dir(target: Path, root: Path) -> bool:
+    """True when git started in *target* may read a config the agent wrote.
+
+    Only the root `.git` (and what lives under it, e.g. submodule dirs in
+    `.git/modules/`) was there before the agent and is read-only in the
+    sandbox. Any other repository — `sub/.git` made by `git init` in a
+    command, a gitfile pointing anywhere else, a bare layout, one found on
+    the way up from *target* — carries a config the agent may have chosen:
+    filter drivers, gpg.program, core.worktree.
+    """
+    target, root = Path(target).resolve(), Path(root).resolve()
+    if target != root and root not in target.parents:
+        return True
+    for d in (target, *target.parents):
+        if d == root:
+            return False    # the root's own `.git`, or an enclosing repo
+        dotgit = d / ".git"
+        if dotgit.exists() or dotgit.is_symlink():
+            gitdir = _gitdir(dotgit)
+            trusted = _gitdir(root / ".git")
+            return (gitdir is None or trusted is None
+                    or (gitdir != trusted and trusted not in gitdir.parents))
+        if (d / "HEAD").exists() and (d / "objects").exists() and (d / "refs").exists():
+            return True
+    return False
+
+
+# Local-config keys that make `add`/`commit`/`reset` run a program or act on
+# another directory. hooks and fsmonitor are already off via PREFIX.
+_EXEC_KEYS = r"^(filter\..*|core\.worktree|gpg\..*|commit\.gpgsign|include\..*|includeif\..*|extensions\.worktreeconfig)$"
+
+
+def config_may_execute(repo: str | Path) -> bool:
+    """True when *repo*'s local config sets any of _EXEC_KEYS, or cannot be
+    read. `git config` itself runs nothing."""
+    try:
+        r = run(("config", "--local", "--name-only", "--get-regexp", _EXEC_KEYS),
+                cwd=repo, timeout=10)
+    except (subprocess.SubprocessError, OSError):
+        return True
+    return r.returncode != 1        # 1 = no such key

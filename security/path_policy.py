@@ -523,6 +523,37 @@ def hidden_dir_names() -> frozenset[str]:
     return frozenset(names)
 
 
+def scan_globs(*, external: bool = False) -> tuple[list[str], list[str]]:
+    """(no-access globs, read-only globs) for the sandbox's tree walk.
+
+    fnmatch globs for `mask_scan.scan`, derived from RULES so the shell is held
+    to what the fs gate enforces. They over-match (fnmatch's `*` crosses `/`):
+    confirm every hit with `evaluate`. *external* adds the rules that apply
+    only outside the project root, for walking a granted directory.
+    """
+    none: list[str] = []
+    ro: list[str] = []
+    for rule in RULES:
+        if rule.max >= Access.WRITE or rule.pattern.startswith("<agent_dir>"):
+            continue
+        if rule.scope is Scope.OUTSIDE and not external:
+            continue
+        base = rule.pattern.removesuffix("/**")
+        subtree = base != rule.pattern
+        if base.startswith("**/"):
+            base = base[3:]
+            if base.startswith(".git/"):
+                continue        # the `.git` directory is bound whole
+            globs = [base, f"*/{base}"]
+        else:
+            globs = [base]
+        if rule.max is Access.NONE:
+            none += [f"{g}/*" for g in globs] if subtree else globs
+        else:
+            ro += globs
+    return list(dict.fromkeys(none)), list(dict.fromkeys(ro))
+
+
 def project_readonly_names() -> tuple[str, ...]:
     """Root-relative names the sandbox binds read-only inside the project.
 

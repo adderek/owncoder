@@ -50,6 +50,9 @@ channel; per-question policy decides whether agent answers are accepted.
   only when the question allowed it. Ids are single-use; late/duplicate/expired
   answers are dropped and logged. The channel must never become an instruction
   injection path into the agent.
+- Command channels come only from `~/.config/agent/`; in a project config they
+  are ignored (they run a shell command on the host). Relay channels may be
+  declared per project.
 - Command channels: message goes to the command's stdin, never interpolated
   into the command line.
 - Relay: agent connects outbound only (no listening port), token auth. Do not

@@ -64,8 +64,43 @@ def is_path_allowed(resolved: Path, root: str | Path) -> bool:
     return False
 
 
+def gate_read(path: str, root: str | Path) -> Path:
+    """Resolve a model-supplied *path* for host code that reads it directly.
+
+    Raises ValueError unless read_file could read it: inside the project or a
+    grant, no symlink on the way, not a secret. Relative paths start at *root*.
+    Without a security policy only the resolution happens.
+    """
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        p = Path(root) / p
+    from agent.security import policy as _pol
+    if not _pol.is_configured():
+        return p.resolve()
+    from agent.security import fs as _fs
+    return _fs.check_readable(p)
+
+
+def _policy_hides(rel: str) -> bool:
+    """True when the built-in rules give *rel* no access at all (path_policy
+    knows secrets the globs do not: ~/.kube/config, ~/.gnupg, ...)."""
+    try:
+        from agent.security import policy as _pol, path_grants as _pg, path_policy as _pp
+        if not _pol.is_configured():
+            return False
+        p = _pol.get().root / rel       # an absolute *rel* replaces the root
+        if _pp.evaluate(p).max is not _pp.Access.NONE:
+            return False
+        g = _pg.grant_for(p)
+        return g is None or g.path != p
+    except Exception:
+        return False
+
+
 def is_read_protected(rel: str, deny_globs: list[str] | None = None) -> bool:
     """True if *rel* (a path relative to the working dir) matches a secret glob."""
+    if _policy_hides(rel):
+        return True
     if deny_globs is None:
         deny_globs = read_deny_globs()
     if not deny_globs:

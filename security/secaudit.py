@@ -75,7 +75,52 @@ class Finding:
 
 # ── external scanner adapters ──────────────────────────────────────────────
 
+def _sandboxed(cmd: list[str], cwd: str) -> bool | None:
+    """Whether *cmd* must run in the sandbox: True yes, False on the host,
+    None not at all.
+
+    Scanners read config and code the agent can write (gosec drives the go
+    toolchain), and the audit is a tool the model calls itself. Without a
+    security policy (a scan started from the CLI) they run as before.
+    """
+    from agent.security import policy
+    if not policy.is_configured():
+        return False
+    root, here = policy.get().root, Path(cwd).resolve()
+    if here != root and root not in here.parents:
+        return None         # a grant: the runner only works under the root
+    return not (cmd[0] == "git" and here == root)
+
+
+def _available(name: str) -> bool:
+    """Installed, and visible where it will run: the sandbox mounts /usr, the
+    project and the agent's interpreter, not ~/.local/bin."""
+    found = shutil.which(name)
+    if not found:
+        return False
+    from agent.security import policy, runner
+    if not policy.is_configured():
+        return True
+    p = Path(found)
+    root = policy.get().root
+    visible = [Path("/usr"), Path("/bin"), root, *map(Path, runner._interpreter_paths(root))]
+    return any(v in p.parents for v in visible)
+
+
 def _run(cmd: list[str], cwd: str, timeout: int = 180) -> tuple[int, str, str]:
+    where = _sandboxed(cmd, cwd)
+    if where is None:
+        return 127, "", "not run: outside the project root"
+    if where:
+        from agent.security import runner
+        try:
+            r = runner.run(["env", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0",
+                            "GIT_OPTIONAL_LOCKS=0", *cmd],
+                           cwd=cwd, timeout=timeout, cpu_seconds=timeout,
+                           network=runner.policy_network())
+        except (runner.SandboxUnavailable, ValueError, OSError) as e:
+            return 127, "", f"not run: {e}"
+        return (124 if r.timed_out else r.returncode), r.stdout, r.stderr
     try:
         p = subprocess.run(
             cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
@@ -412,7 +457,7 @@ def scan(target: str, diff_only: bool = False) -> ScanResult:
     # External SAST. When diff_only, pass file list; else let them recurse.
     sast_files = files if diff_only else None
     for name, fn in _EXTERNAL.items():
-        if shutil.which(name):
+        if _available(name):
             used.append(name)
             findings += fn(root, sast_files)
         else:

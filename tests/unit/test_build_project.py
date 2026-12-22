@@ -150,6 +150,5 @@ class TestSandboxGate:
         (outside / "Makefile").write_text("all:\n\t@echo ran > marker\n")
         setup(_make_config(tmp_path))
         r = asyncio.run(build_project(path=str(outside)))
-        assert r["ok"] is False
-        assert "escapes project root" in r["output_tail"]
+        assert "outside any granted directory" in r["error"]
         assert not (outside / "marker").exists()

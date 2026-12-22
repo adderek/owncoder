@@ -29,8 +29,8 @@ def test_yaml_config_loads(tmp_path):
           enabled: true
           events: [ask_user, done]
           channels:
-            - type: command
-              cmd: cat
+            - type: relay
+              url: ws://localhost:1
               capability: display
     """)
     config = load_config(p)
@@ -40,8 +40,8 @@ def test_yaml_config_loads(tmp_path):
     assert len(config.notify.channels) == 1
     ch = config.notify.channels[0]
     assert isinstance(ch, NotifyChannelConfig)
-    assert ch.type == "command"
-    assert ch.cmd == "cat"
+    assert ch.type == "relay"
+    assert ch.url == "ws://localhost:1"
 
 
 def test_yaml_overrides_toml(tmp_path):
@@ -65,12 +65,16 @@ def test_toml_notify_channels(tmp_path):
         enabled = true
 
         [[notify.channels]]
+        type = "relay"
+        url = "ws://localhost:1"
+
+        [[notify.channels]]
         type = "command"
         cmd = "ntfy publish topic"
     """)
     config = load_config(p)
-    assert len(config.notify.channels) == 1
-    assert config.notify.channels[0].cmd == "ntfy publish topic"
+    # load_config(path) is the project layer: a repo may not name host commands
+    assert [c.url for c in config.notify.channels] == ["ws://localhost:1"]
     # defaults preserved
     assert config.notify.on_timeout == "continue"
     assert "ask_user" in config.notify.events

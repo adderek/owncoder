@@ -70,8 +70,9 @@ def security_audit(path: str = "", diff_only: bool = False, max_findings: int = 
     from agent.security import secaudit
 
     workdir = getattr(getattr(_config, "tools", None), "working_dir", ".") or "."
-    target = path.strip() or workdir
+    from agent.tools._common import gate_read
     try:
+        target = str(gate_read(path.strip() or ".", workdir))
         res = secaudit.scan(target, diff_only=bool(diff_only))
     except ValueError as e:
         return {"error": str(e)}

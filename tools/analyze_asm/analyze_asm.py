@@ -111,7 +111,10 @@ def analyze_asm(
     resume: bool = False,
     force: bool = False,
     max_levels: int | None = None,
+    _from_user: bool = False,
 ) -> dict:
+    # _from_user: /analyze-asm typed by the user, who may name any file.
+    # execute_tool strips underscore arguments, so the model cannot set it.
     asm_store = _data_provider.get_asm_store() if _data_provider else None
     embedder = _data_provider.get_embedder() if _data_provider else None
     if _config is None or asm_store is None:
@@ -126,6 +129,12 @@ def analyze_asm(
         }
 
     p = Path(path)
+    if not _from_user:
+        from agent.tools._common import gate_read, working_dir
+        try:
+            p = gate_read(path, working_dir(_config))
+        except ValueError as e:
+            return {"error": str(e)}
     if not p.exists():
         return {"error": f"File not found: {path}"}
 

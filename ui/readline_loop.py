@@ -716,7 +716,7 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
                     try:
                         loop = asyncio.get_event_loop()
                         result = await loop.run_in_executor(
-                            None, lambda: analyze_asm(**kwargs)
+                            None, lambda: analyze_asm(**kwargs, _from_user=True)
                         )
                         if "error" in result:
                             console.print(f"[red]{result['error']}[/red]")

@@ -101,25 +101,42 @@ def _query_graph_arg() -> str | None:
     mp = _merged_graph_path()
     src_mtime = max(gp.stat().st_mtime, ap.stat().st_mtime)
     if not mp.exists() or mp.stat().st_mtime < src_mtime:
-        merged = _load_graph()
-        with mp.open("w") as f:
-            json.dump(merged, f)
+        write_graph(mp, _load_graph())
     return str(mp)
 
 
+def write_graph(path: Path, graph: dict | None) -> None:
+    """Write a graph file from the host. `graphify-out/` is writable from the
+    sandbox, so a plain open() would follow a symlink planted there."""
+    from agent.security import fs as _fs, policy as _policy
+    if _policy.is_configured():
+        _fs.safe_mkdir(path.parent, parents=True)
+        with _fs.safe_open(path, "w") as f:
+            json.dump(graph, f)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as f:
+        json.dump(graph, f)
+
+
 def _run(cmd: list[str], timeout: int = 300) -> dict:
-    """Run a graphify subcommand. Returns {stdout, stderr, returncode}."""
+    """Run a graphify subcommand. Returns {stdout, stderr, returncode}.
+
+    In the sandbox: it parses files the agent writes and writes where the
+    agent can plant symlinks."""
     bin_ = _graphify_bin()
     if bin_ is None:
         return {"error": "graphify not found. Install: agent/.venv/bin/pip install graphifyy"}
+    argv = [str(bin_)] + cmd
     try:
-        r = subprocess.run(
-            [str(bin_)] + cmd,
-            cwd=str(_root()),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        from agent.security import policy as _policy, runner as _runner
+        if _policy.is_configured():
+            r = _runner.run(argv, cwd=str(_root()), timeout=timeout, cpu_seconds=timeout)
+            if r.timed_out:
+                return {"error": f"graphify timed out after {timeout}s"}
+        else:
+            r = subprocess.run(argv, cwd=str(_root()), capture_output=True,
+                               text=True, timeout=timeout)
         return {"stdout": r.stdout, "stderr": r.stderr, "returncode": r.returncode}
     except subprocess.TimeoutExpired:
         return {"error": f"graphify timed out after {timeout}s"}
@@ -301,7 +318,11 @@ def graph_build(path: str | None = None, **_kwargs) -> dict:
     if _graphify_bin() is None:
         return {"error": "graphify not found. Install: agent/.venv/bin/pip install graphifyy"}
 
-    target = str(Path(path).resolve() if path else _root())
+    from agent.tools._common import gate_read
+    try:
+        target = str(gate_read(path or ".", _root()))
+    except ValueError as e:
+        return {"error": str(e)}
 
     # `update` processes code only, no LLM/API key needed.
     # --force only on first run (incremental update when graph.json exists).
@@ -360,7 +381,10 @@ def graph_build(path: str | None = None, **_kwargs) -> dict:
     },
 )
 def graph_query(query: str, budget: int = 2000) -> dict:
-    graph_arg = _query_graph_arg()
+    try:
+        graph_arg = _query_graph_arg()
+    except (OSError, ValueError) as e:
+        return {"error": f"cannot merge graphs: {e}"}
     if graph_arg is None:
         return {"error": "No graph found. Run graph_build (and/or graph_build_asm) first."}
     result = _run(["query", query, "--graph", graph_arg, "--budget", str(budget)])
@@ -402,7 +426,10 @@ def graph_query(query: str, budget: int = 2000) -> dict:
     },
 )
 def graph_path(from_node: str, to_node: str) -> dict:
-    graph_arg = _query_graph_arg()
+    try:
+        graph_arg = _query_graph_arg()
+    except (OSError, ValueError) as e:
+        return {"error": f"cannot merge graphs: {e}"}
     if graph_arg is None:
         return {"error": "No graph found. Run graph_build (and/or graph_build_asm) first."}
     result = _run(["path", from_node, to_node, "--graph", graph_arg])

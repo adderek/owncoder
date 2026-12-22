@@ -14,6 +14,8 @@ can't install a backend.
 """
 from __future__ import annotations
 
+import errno
+import fnmatch
 import logging
 import os
 import resource
@@ -363,7 +365,7 @@ def _sweep_replaced(root: Path, before: dict[Path, tuple[int, int]]) -> list[str
     inode changed, goes to quarantine. _sweep_created covers the root names.
     """
     try:
-        after = _deny_snapshot(_write_deny_paths(root))
+        after = _deny_snapshot(_write_deny_paths(root) + _grant_overlays(root)[0])
     except Exception as e:     # incomplete scan, unreadable tree
         logger.warning("sandbox: post-command write-deny sweep failed: %s", e)
         return [f"[sandbox] WARNING: post-command sweep of protected paths failed: {e}"]
@@ -382,10 +384,15 @@ def _sweep_replaced(root: Path, before: dict[Path, tuple[int, int]]) -> list[str
     stamp = time.strftime("%Y%m%dT%H%M%S")
     for i, src in enumerate(suspect):
         rel = os.path.relpath(src, root)
-        dst = qdir / f"{stamp}-{os.getpid()}-{i}-{rel.replace(os.sep, '__').lstrip('.')}"
+        dst = qdir / f"{stamp}-{os.getpid()}-{i}-{rel.replace(os.sep, '__').lstrip('._')}"
         try:
             qdir.mkdir(parents=True, exist_ok=True)
-            os.rename(src, dst)
+            try:
+                os.rename(src, dst)
+            except OSError as e:
+                if e.errno != errno.EXDEV:      # a grant on another filesystem
+                    raise
+                shutil.move(src, dst)
             notes.append(f"[sandbox] refused: command created or replaced protected "
                          f"path {rel!r} — moved to {dst}")
         except OSError as e:
@@ -455,7 +462,8 @@ def _truncated(partial, root: Path, globs: list[str], why: str):
 _WALKED_DESPITE_PRUNE = frozenset({"build", "dist", "graphify-out"})
 
 
-def _scan(root: Path, sets: dict[str, tuple[list[str], list[Path]]]) -> dict[str, list[Path]]:
+def _scan(root: Path, sets: dict[str, tuple[list[str], list[Path]]],
+          match_absolute: bool = False) -> dict[str, list[Path]]:
     """Walk *root* once for every glob set — see mask_scan.scan.
 
     The limits are read from the live config on every call, never captured,
@@ -479,11 +487,99 @@ def _scan(root: Path, sets: dict[str, tuple[list[str], list[Path]]]) -> dict[str
             getattr(cfg, "mask_scan_timeout_s", mask_scan.DEFAULT_TIMEOUT_S)),
         max_matches=mask_scan.effective_max_matches(
             getattr(cfg, "mask_scan_max_matches", mask_scan.DEFAULT_MAX_MATCHES)),
+        match_absolute=match_absolute,
     )
     if result.stats.incomplete:
         globs = [g for set_globs, _ in sets.values() for g in set_globs]
         _truncated(result.matches, root, globs, result.stats.incomplete)
     return result.matches
+
+
+def _policy_forbids(p: Path, access) -> bool:
+    """True when path_policy gives *p* less than *access*, unless a grant
+    names *p* itself — the same exception the fs gate makes."""
+    from . import path_grants, path_policy
+    exact = next((path_policy.mode_to_access(g.mode) for g in path_grants.get_all()
+                  if g.state == "granted" and g.path == p), None)
+    return path_policy.max_access(p, exact_ceiling=exact).max < access
+
+
+def _confirm(matched: list[Path], root: Path, configured: list[str], access) -> list[Path]:
+    """Matches of a configured glob, plus those path_policy confirms."""
+    def hit(p: Path) -> bool:
+        rel = str(p.relative_to(root))
+        return any(fnmatch.fnmatch(p.name, g) or fnmatch.fnmatch(rel, g)
+                   for g in configured)
+    return [p for p in matched if hit(p) or _policy_forbids(p, access)]
+
+
+# Secret masks of read-only grants: {(path, globs): (scanned at, matches)}.
+# The sandbox cannot change such a tree, and toolchains (~/.rustup) are large.
+_RO_GRANT_TTL_S = 60.0
+_ro_grant_cache: dict[tuple, tuple[float, list[Path]]] = {}
+
+
+def _external_grants(root: Path) -> list:
+    """Granted paths outside *root*, outermost first: a later bind covers an
+    earlier one, so the most specific grant has to come last — as it wins in
+    path_grants.grant_for."""
+    from . import path_grants
+    return sorted((g for g in path_grants.get_all()
+                   if g.state == "granted" and not _under_root(g.path, root)),
+                  key=lambda g: len(g.path.parts))
+
+
+def _grant_overlays(root: Path) -> tuple[list[Path], list[Path]]:
+    """(write-deny paths, secret masks) inside granted directories.
+
+    A grant says "you may work here", not "its secrets and git hooks are fair
+    game": the fs gate judges a granted path by the same rules as the project,
+    so the shell must be too. Otherwise a rw grant of another checkout is host
+    code execution through its `.git/config`.
+    """
+    from . import fs as _fs
+    from . import path_policy as _pp
+    cfg = policy.get().cfg
+    none, ro = _pp.scan_globs(external=True)
+    secret = _fs._DEFAULT_READ_DENY_GLOBS if cfg.read_deny_globs is None else cfg.read_deny_globs
+    wdeny = _fs._DEFAULT_WRITE_DENY_GLOBS if cfg.write_deny_globs is None else cfg.write_deny_globs
+    # The interpreter is bound read-only over any grant; masking its bundled
+    # CA file (*.pem) would only break TLS.
+    skip = [root, *map(Path, _interpreter_paths(root))]
+    deny: list[Path] = []
+    masks: list[Path] = []
+    seen: list = []
+    for g in _external_grants(root):
+        if not g.path.is_dir():
+            continue
+        if any(s.mode == g.mode and _under_root(g.path, s.path) for s in seen):
+            continue            # covered by the walk of the outer grant
+        seen.append(g)
+        key = (g.path, tuple(secret))
+        cached = _ro_grant_cache.get(key)
+        if g.mode == "ro" and cached and time.monotonic() - cached[0] < _RO_GRANT_TTL_S:
+            masks += cached[1]
+            continue
+        sets = {"secret": ([*secret, *none], skip)}
+        if g.mode == "rw" and wdeny:
+            sets["write_deny"] = ([*wdeny, *ro], skip)
+        found = _scan(g.path, sets, match_absolute=True)
+        m = [p for p in _confirm(found["secret"], g.path, secret, _pp.Access.LIST)
+             # the public CA bundle matches *.pem; without it a granted
+             # toolchain's TLS stops working
+             if p.parts[-2:] != ("certifi", "cacert.pem")]
+        if g.mode == "ro":
+            _ro_grant_cache[key] = (time.monotonic(), m)
+        masks += m
+        deny += _confirm(found.get("write_deny", []), g.path, wdeny, _pp.Access.WRITE)
+    return list(dict.fromkeys(deny)), list(dict.fromkeys(masks))
+
+
+def _all_overlays(root: Path) -> tuple[list[Path], list[Path]]:
+    """Project and grant overlays for one command."""
+    deny, masks = _sandbox_overlays(root)
+    g_deny, g_masks = _grant_overlays(root)
+    return deny + g_deny, masks + g_masks
 
 
 def _sandbox_overlays(root: Path) -> tuple[list[Path], list[Path]]:
@@ -496,8 +592,8 @@ def _sandbox_overlays(root: Path) -> tuple[list[Path], list[Path]]:
     if plan is not None:
         sets["write_deny"] = (plan.file_globs, plan.skip_dirs)
     found = _scan(root, sets)
-    deny = _write_deny_finish(plan, found["write_deny"]) if plan is not None else []
-    return deny, found["secret"]
+    deny = _write_deny_finish(plan, found["write_deny"], root) if plan is not None else []
+    return deny, _confirm_secrets(found["secret"], root)
 
 
 def _secret_mask_spec() -> tuple[list[str], list[Path]]:
@@ -512,7 +608,17 @@ def _secret_mask_spec() -> tuple[list[str], list[Path]]:
     # secrets, and it holds the scratch that the sandbox mounts as /tmp. A few
     # test runs' tmp dirs there (plus one directory per session) pushed this
     # walk past its old 50 000-file cap, and then every command was refused.
-    return list(globs), [pol.agent_dir]
+    from . import path_policy
+    return list(dict.fromkeys([*globs, *path_policy.scan_globs()[0]])), [pol.agent_dir]
+
+
+def _confirm_secrets(matched: list[Path], root: Path) -> list[Path]:
+    from . import fs as _fs
+    from . import path_policy
+    globs = policy.get().cfg.read_deny_globs
+    if globs is None:
+        globs = _fs._DEFAULT_READ_DENY_GLOBS
+    return _confirm(matched, root, globs, path_policy.Access.LIST)
 
 
 def _secret_mask_paths(root: Path) -> list[Path]:
@@ -523,7 +629,7 @@ def _secret_mask_paths(root: Path) -> list[Path]:
     so a shell `cat .env` would otherwise bypass that protection. We mask each
     matching file with /dev/null inside the sandbox to close the gap.
     """
-    return _scan(root, {"secret": _secret_mask_spec()})["secret"]
+    return _confirm_secrets(_scan(root, {"secret": _secret_mask_spec()})["secret"], root)
 
 
 def _write_deny_paths(root: Path) -> list[Path]:
@@ -536,7 +642,7 @@ def _write_deny_paths(root: Path) -> list[Path]:
     if plan is None:
         return []
     found = _scan(root, {"write_deny": (plan.file_globs, plan.skip_dirs)})
-    return _write_deny_finish(plan, found["write_deny"])
+    return _write_deny_finish(plan, found["write_deny"], root)
 
 
 @dataclass
@@ -546,6 +652,7 @@ class _WriteDenyPlan:
     file_globs: list[str]     # still to be matched by the walk
     skip_dirs: list[Path]     # subtrees a directory bind already covers
     covered: list[Path]
+    configured: list[str]     # globs from the config, vs. those of path_policy
     protected: set[Path]
     scratch: Path
 
@@ -605,6 +712,10 @@ def _write_deny_plan(root: Path) -> "_WriteDenyPlan | None":
         else:
             file_globs.append(g)
 
+    configured = list(file_globs)
+    from . import path_policy
+    file_globs += [g for g in path_policy.scan_globs()[1] if g not in configured]
+
     covered = [p for p in out]
     # `.agent/` is bound read-only as a whole when agent_dir_read_only is on
     # (_agent_dir_ro), which already covers every path under it — present or
@@ -619,13 +730,14 @@ def _write_deny_plan(root: Path) -> "_WriteDenyPlan | None":
         covered.append(ro_agent)
         if ro_agent not in out:
             out.append(ro_agent)
-    return _WriteDenyPlan(out, file_globs, skip_dirs, covered, protected, scratch)
+    return _WriteDenyPlan(out, file_globs, skip_dirs, covered, configured, protected, scratch)
 
 
-def _write_deny_finish(plan: _WriteDenyPlan, matched: list[Path]) -> list[Path]:
+def _write_deny_finish(plan: _WriteDenyPlan, matched: list[Path], root: Path) -> list[Path]:
     """The plan's directory binds plus the walked matches they do not cover."""
     out = list(plan.dirs)
-    for p in matched:
+    from . import path_policy
+    for p in _confirm(matched, root, plan.configured, path_policy.Access.WRITE):
         if p in plan.protected or any(d == p or d in p.parents for d in plan.covered):
             continue
         # Scratch is exempt for the same reason the fs gate exempts it
@@ -825,18 +937,13 @@ def _bwrap_argv(argv: list[str], *, cwd: Path, network: bool, seccomp_fd: int | 
     # Best-effort per grant, but never silent: a grant that vanishes from the
     # sandbox without a trace looks like a sandbox bug to the user.
     try:
-        from . import path_grants as _pg
-        grants = list(_pg.get_all())
+        grants = _external_grants(root)
     except Exception:
         logger.warning("sandbox: path grants unreadable; none bound", exc_info=True)
         grants = []
     for g in grants:
         try:
-            if g.state != "granted":
-                continue
             gp = g.path
-            if _under_root(gp, root):
-                continue  # already inside the project bind
             if not gp.exists():
                 continue  # bwrap needs a real mountpoint
             if g.mode == "rw" and gp.is_char_device():
@@ -846,6 +953,9 @@ def _bwrap_argv(argv: list[str], *, cwd: Path, network: bool, seccomp_fd: int | 
                 a += ["--bind", str(gp), str(gp)]
             else:
                 a += ["--ro-bind", str(gp), str(gp)]
+            if gp in root.parents:
+                # That bind just covered the project; put it back on top.
+                a += ["--bind", str(root), str(root)]
         except Exception:
             logger.warning("sandbox: grant %r not bound", getattr(g, "path", g),
                            exc_info=True)
@@ -887,7 +997,7 @@ def _bwrap_argv(argv: list[str], *, cwd: Path, network: bool, seccomp_fd: int | 
     # otherwise bypass the gate and rewrite grants/permissions/core. Paths are
     # concrete and exist (matched by walk), so a plain --ro-bind is safe here.
     # Anything under the read-only agent directory is already covered.
-    deny_paths, secret_paths = overlays if overlays is not None else _sandbox_overlays(root)
+    deny_paths, secret_paths = overlays if overlays is not None else _all_overlays(root)
     for p in deny_paths:
         if ro_agent is not None and _under_root(p, ro_agent):
             continue
@@ -955,7 +1065,7 @@ def _firejail_argv(argv: list[str], *, cwd: Path, network: bool,
         if scratch is not None and _under_root(scratch, ro_agent):
             a += [f"--read-write={scratch}"]
     # Same write-deny overlay as bwrap — see _write_deny_paths.
-    deny_paths, secret_paths = overlays if overlays is not None else _sandbox_overlays(pol.root)
+    deny_paths, secret_paths = overlays if overlays is not None else _all_overlays(pol.root)
     for p in deny_paths:
         if ro_agent is not None and _under_root(p, ro_agent):
             continue
@@ -1029,11 +1139,12 @@ def run(
     seccomp_fd: int | None = None
     # One walk feeds both the binds and the before-snapshot for _sweep_replaced.
     if backend in ("bwrap", "firejail"):
-        overlays = _sandbox_overlays(pol.root)
+        overlays = _all_overlays(pol.root)
         deny_before = _deny_snapshot(overlays[0])
     else:
         overlays = None
-        deny_before = _deny_snapshot(_write_deny_paths(pol.root))
+        deny_before = _deny_snapshot(_write_deny_paths(pol.root)
+                                     + _grant_overlays(pol.root)[0])
     netns = _use_netns(network, backend)
     seccomp_file: str | None = None
     if backend == "bwrap" and netns:

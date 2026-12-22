@@ -985,7 +985,7 @@ class SlashHandlerMixin:
             f"[{t.text_dim}]Analyzing {kwargs['path']}…  ESC to interrupt[/{t.text_dim}]")
 
         def _do_analyze():
-            return analyze_asm(**kwargs)
+            return analyze_asm(**kwargs, _from_user=True)
 
         loop = asyncio.get_event_loop()
         try:

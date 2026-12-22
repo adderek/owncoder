@@ -161,7 +161,11 @@ def _run(argv: list[str], cwd: str, timeout_s: int) -> tuple[int, str]:
 )
 async def build_project(target: str = "", system: str = "auto",
                         path: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict[str, Any]:
-    root = os.path.abspath(os.path.expanduser(path.strip() or working_dir(_config)))
+    from agent.tools._common import gate_read
+    try:
+        root = str(gate_read(path.strip() or ".", working_dir(_config)))
+    except ValueError as e:
+        return {"error": str(e)}
     if not os.path.isdir(root):
         return {"error": f"not a directory: {root}"}
     timeout_s = max(10, min(int(timeout_s or _DEFAULT_TIMEOUT_S), 3600))

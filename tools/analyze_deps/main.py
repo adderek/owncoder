@@ -316,7 +316,11 @@ async def _idle_dep_hygiene(agent) -> bool:
 async def analyze_dependencies(path: str = "", check_outdated: bool = True) -> dict[str, Any]:
     from agent.security import sbom
 
-    root = os.path.abspath(os.path.expanduser(path.strip() or working_dir(_config)))
+    from agent.tools._common import gate_read
+    try:
+        root = str(gate_read(path.strip() or ".", working_dir(_config)))
+    except ValueError as e:
+        return {"error": str(e)}
     if not os.path.isdir(root):
         return {"error": f"not a directory: {root}"}
 

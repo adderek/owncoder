@@ -478,8 +478,9 @@ async def execute_tool(tool_call, config: "Config | None" = None) -> str:
     _purpose = ""
     if isinstance(args, dict):
         _purpose = str(args.pop("purpose", "") or "")
-        # Harness-only: set by the post-approval retry, never by the model.
-        args.pop("_confirmed", None)
+        # Underscore arguments are harness-only (`_confirmed` is set by the
+        # post-approval retry, `_from_user` by slash commands), never the model's.
+        args = {k: v for k, v in args.items() if not str(k).startswith("_")}
 
     logger.debug("execute_tool: %s  args=%s", name, args)
 

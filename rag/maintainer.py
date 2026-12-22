@@ -585,7 +585,6 @@ class IndexMaintainer:
         written by the agent touch the corpus DB too).
         """
         import json
-        import subprocess
         from agent.tools.kb import kb_corpus_root
 
         cfg = self._config
@@ -605,16 +604,14 @@ class IndexMaintainer:
 
         project = Path(cfg.tools.working_dir)
         graph = project / "graphify-out" / "graph.json"
-        from agent.tools.graph.main import _graphify_bin, _newest_source_mtime
+        from agent.tools.graph.main import _graphify_bin, _newest_source_mtime, _run as _graphify
         graphify = _graphify_bin()
         if graphify is not None and (not graph.exists()
                                      or _newest_source_mtime(project) > graph.stat().st_mtime):
-            cmd = [str(graphify), "update", str(project), "--no-cluster"]
+            cmd = ["update", str(project), "--no-cluster"]
             if not graph.exists():
                 cmd.append("--force")
-            r = subprocess.run(cmd, cwd=str(project), capture_output=True, text=True,
-                               timeout=900, preexec_fn=lambda: os.nice(10))
-            out["graph_rebuilt"] = r.returncode == 0
+            out["graph_rebuilt"] = _graphify(cmd, timeout=900).get("returncode") == 0
         if not graph.exists():
             out["kb_skipped"] = "no graph (graphify not installed?)"
             return

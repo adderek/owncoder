@@ -5,10 +5,13 @@ a snapshot before a step begins, and reverts on failure.
 """
 from __future__ import annotations
 
+import logging
 import subprocess
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from agent.security import host_git as _hg
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -30,8 +33,12 @@ def find_git_repos(working_dir: str, max_depth: int = 4) -> list[str]:
 
     Handles normal repos (.git dir) and submodules (.git file).
     """
+    from agent.security import path_policy
     base = Path(working_dir).resolve()
     found: set[str] = set()
+    # Dependency trees and agent state are no repos to snapshot, and the
+    # sandbox's post-command sweep does not look for planted ones in them.
+    skip = path_policy.hidden_dir_names()
 
     def _walk(path: Path, depth: int) -> None:
         if (path / ".git").exists():
@@ -40,7 +47,7 @@ def find_git_repos(working_dir: str, max_depth: int = 4) -> list[str]:
             return
         try:
             for child in sorted(path.iterdir()):
-                if child.is_dir() and child.name != ".git":
+                if child.is_dir() and not child.is_symlink() and child.name not in skip:
                     _walk(child, depth - 1)
         except PermissionError:
             pass
@@ -67,6 +74,18 @@ def _git_available() -> bool:
         return False
 
 
+def _unsafe(repo: str, root: str | None = None) -> bool:
+    """add/commit/reset/clean run on the host, so a nested repo whose own
+    config runs filters or points at another work tree is not touched."""
+    if root is None:
+        from agent.security import policy
+        if not policy.is_configured():
+            return False
+        root = str(policy.get().root)
+    r, base = Path(repo).resolve(), Path(root).resolve()
+    return r != base and _hg.untrusted_git_dir(r, base) and _hg.config_may_execute(r)
+
+
 def snapshot_step(plan_id: str, step_id: str, working_dir: str) -> list[RepoSnapshot]:
     """Snapshot all git repos under working_dir. Returns one RepoSnapshot per repo.
 
@@ -83,6 +102,9 @@ def snapshot_step(plan_id: str, step_id: str, working_dir: str) -> list[RepoSnap
     result: list[RepoSnapshot] = []
 
     for repo in repos:
+        if _unsafe(repo, working_dir):
+            logger.warning("snapshot: skipping %s — its git config may run commands", repo)
+            continue
         try:
             status_out, _, _ = _git("status", "--porcelain", cwd=repo)
             is_dirty = bool(status_out.strip())
@@ -110,6 +132,9 @@ def revert_to_snapshots(snapshots: list[RepoSnapshot]) -> list[tuple[str, bool, 
     for snap in snapshots:
         if not snap.was_dirty:
             continue
+        if _unsafe(snap.repo):
+            results.append((snap.repo, False, "refused: git config may run commands"))
+            continue
         try:
             out1, err1, rc1 = _git("reset", "--hard", snap.sha, cwd=snap.repo)
             out2, err2, rc2 = _git("clean", "-fd", cwd=snap.repo)
@@ -123,6 +148,8 @@ def revert_to_snapshots(snapshots: list[RepoSnapshot]) -> list[tuple[str, bool, 
 
 def squash_snapshot(repo: str, message: str) -> tuple[bool, str]:
     """Squash the snapshot commit: git reset --soft HEAD~1 + git commit -m message."""
+    if _unsafe(repo):
+        return False, "refused: git config may run commands"
     try:
         _, err1, rc1 = _git("reset", "--soft", "HEAD~1", cwd=repo)
         if rc1 != 0:

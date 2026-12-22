@@ -21,12 +21,10 @@ import asyncio
 import json
 import logging
 import os
-import subprocess
 from typing import TYPE_CHECKING, Any
 
 from agent.tools import register
 from agent.tools._common import working_dir
-from agent.security import host_git as _hg
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -69,34 +67,38 @@ def setup(config: "Config") -> None:
 
 
 def _run_git(*args: str, cwd: str, timeout: float = 30.0) -> tuple[str, int]:
-    try:
-        result = _hg.run(args, cwd=cwd, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return "", 124
-    return result.stdout, result.returncode
+    # The git tool's runner: a nested or granted repo's config is untrusted,
+    # so git for it runs in the sandbox.
+    from agent.tools.git import main as _git
+    out, _err, rc = _git._run_git(*args, cwd=cwd, timeout=timeout)
+    return out, rc
 
 
 def _collect_diff(cwd: str, staged: bool) -> tuple[str, list[str]]:
     """Return (diff_text, notes). Unstaged mode appends untracked files as
     pseudo-diffs so brand-new files are reviewed too."""
-    notes: list[str] = []
-    if staged:
-        out, rc = _run_git("diff", "--cached", cwd=cwd)
-        return (out if rc == 0 else ""), notes
+    from agent.tools._common import gate_read, is_read_protected
+    from agent.tools.git import main as _git
 
-    out, rc = _run_git("diff", cwd=cwd)
-    diff = out if rc == 0 else ""
+    diff, withheld, _err = _git.collect_diff(cwd, staged)
+    notes = [f"secret file withheld from review: {n}" for n in withheld]
+    if staged:
+        return diff, notes
+
     untracked, rc = _run_git("ls-files", "--others", "--exclude-standard", cwd=cwd)
     if rc == 0:
         for rel in untracked.splitlines():
-            p = os.path.join(cwd, rel)
+            if is_read_protected(rel):
+                notes.append(f"secret file withheld from review: {rel}")
+                continue
             try:
+                p = gate_read(rel, cwd)
                 if os.path.getsize(p) > 200_000:
                     notes.append(f"untracked file skipped (too large): {rel}")
                     continue
                 with open(p, encoding="utf-8", errors="replace") as fh:
                     content = fh.read(_MAX_UNTRACKED_CHARS + 1)
-            except OSError:
+            except (OSError, ValueError):
                 continue
             truncated = len(content) > _MAX_UNTRACKED_CHARS
             body = content[:_MAX_UNTRACKED_CHARS]
@@ -295,7 +297,11 @@ async def _llm_review(entry, diff: str, static: list[dict]) -> tuple[dict | None
     },
 )
 async def review_changes(staged: bool = False, path: str = "") -> dict[str, Any]:
-    cwd = os.path.abspath(os.path.expanduser(path.strip() or working_dir(_config)))
+    from agent.tools._common import gate_read
+    try:
+        cwd = str(gate_read(path.strip() or ".", working_dir(_config)))
+    except ValueError as e:
+        return {"error": str(e)}
     if not os.path.isdir(os.path.join(cwd, ".git")):
         probe, rc = await asyncio.to_thread(_run_git, "rev-parse", "--git-dir", cwd=cwd)
         if rc != 0:

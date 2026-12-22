@@ -65,7 +65,11 @@ def analyze_binary(path: str, max_functions: int | None = None, force: bool = Fa
     if server is None:
         return {"error": f"MCP server {_config.asm.rea_server!r} is not running. "
                          "See agent/docs/rea.md (mcp.enabled, server config)."}
-    p = Path(path).expanduser().resolve()
+    from agent.tools._common import gate_read, working_dir
+    try:
+        p = gate_read(path, working_dir(_config))
+    except ValueError as e:
+        return {"error": str(e)}
     if not p.is_file():
         return {"error": f"File not found: {p}"}
 
