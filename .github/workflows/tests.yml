@@ -1,27 +1,42 @@
 name: tests
 
+# What a red run means:
+#   test (push/PR)  our change broke it — dependencies come from uv.lock
+#   install         a new user's installation does not work today
+#   test (weekly)   a new release of a dependency breaks us; nobody pushed
 on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    name: test (${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
     steps:
       # Packaging and pytest both resolve the `agent` package from the
       # parent directory (where=[".."], pythonpath=[".."]), so the repo
       # must live in a directory literally named "agent".
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: agent
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: agent/pyproject.toml
+          python-version: ${{ matrix.python }}
 
       # Shell/security tests exercise the real sandbox (require_sandbox is the
       # default). Ubuntu 24.04 blocks unprivileged user namespaces via
@@ -31,21 +46,56 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q bubblewrap libseccomp2 passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          bwrap --unshare-user --unshare-pid --ro-bind / / -- true
 
-      - name: Install
+      - name: Install (locked)
+        if: github.event_name != 'schedule'
         working-directory: agent
-        run: pip install -e ".[dev]"
+        run: |
+          pipx install uv
+          uv sync --locked --extra dev --extra notify
+
+      - name: Install (newest allowed dependencies)
+        if: github.event_name == 'schedule'
+        working-directory: agent
+        run: |
+          pipx install uv
+          uv sync --upgrade --extra dev --extra notify
+
+      # The sandbox tests skip themselves where the sandbox does not work,
+      # which here would be a green run that tested no security at all.
+      - name: Sandbox must work, or its tests would skip
+        working-directory: agent
+        run: .venv/bin/python tests/require_sandbox.py
 
       - name: Unit + integration tests (offline)
         working-directory: agent
-        run: pytest tests/unit tests/integration -q -o faulthandler_timeout=120
+        run: .venv/bin/python -m pytest tests/unit tests/integration -q -rs -o faulthandler_timeout=120
 
-  secrets:
+  install:
+    name: fresh install
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - name: Sandbox backend
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap libseccomp2 passt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # As install.sh does it: no lock file, no dev extras.
+      - name: Install as a user
+        run: |
+          pipx install uv
+          uv tool install .
+      - name: One real turn against a scripted model
+        run: python3 tests/smoke_install.py "$(uv tool dir --bin)/owncoder"
+
+  secrets:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2

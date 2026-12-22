@@ -179,12 +179,12 @@ class TestUndoFile:
         def _boom(self, *a, **k):
             raise OSError("disk full")
 
-        monkeypatch.setattr("agent.tools.files.undo._write_text", _boom)
-        r = undo_file("keep.txt")
+        with monkeypatch.context() as m:
+            m.setattr("agent.tools.files.undo._write_text", _boom)
+            r = undo_file("keep.txt")
         assert "error" in r
         # Snapshot retained for a retry.
         assert "keep.txt" in _paths._undo_stack
-        monkeypatch.undo()
         r2 = undo_file("keep.txt")
         assert r2 == {"ok": "keep.txt"}
         assert (work / "keep.txt").read_text() == "v1\n"

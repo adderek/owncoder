@@ -38,13 +38,16 @@ def _no_real_background_compile(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _security_policy_does_not_leak():
+def _security_policy_does_not_leak(monkeypatch):
     """A test that calls policy.setup() must not decide the project root for
-    whichever test runs next — results would depend on file order."""
+    whichever test runs next — results would depend on file order.
+
+    Through monkeypatch, whose undo runs newest first: a test that patches
+    `_policy` itself after setup() would otherwise put its own policy back
+    after this fixture had cleaned up."""
     from agent.security import path_grants, policy
-    saved, grants = policy._policy, list(path_grants._grants)
-    yield
-    policy._policy, path_grants._grants = saved, grants
+    monkeypatch.setattr(policy, "_policy", policy._policy)
+    monkeypatch.setattr(path_grants, "_grants", list(path_grants._grants))
 
 
 @pytest.fixture(autouse=True)
