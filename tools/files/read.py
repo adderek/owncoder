@@ -170,7 +170,7 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
         return {"error": f"Not a file: {path}", "resolved": str(fpath)}
 
     try:
-        text = _read_text(fpath)
+        text = _read_text(fpath, lossy=True)
     except (OSError, ValueError) as e:   # ValueError: security.fs refusal
         return {"error": str(e)}
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import errno
 import fnmatch
 import os
+import secrets
 import stat
 from pathlib import Path
 
@@ -389,6 +390,75 @@ def safe_open(path: str | os.PathLike, mode: str = "r", *, encoding: str | None 
     if binary:
         return os.fdopen(fd, mode, closefd=True)
     return os.fdopen(fd, mode, encoding=encoding, closefd=True)
+
+
+def atomic_write(path: str | os.PathLike, data: bytes) -> None:
+    """Replace the content of *path*, holding the same gate as safe_open("wb").
+
+    The new content goes to a temp file next to the target and is renamed over
+    it, so a crash or a full disk leaves the old file whole. Everything happens
+    relative to one directory fd obtained by the O_NOFOLLOW walk. Falls back to
+    writing in place where a rename would change more than the content (hard
+    links, another owner) or the directory takes no new file.
+    """
+    pol = policy.get()
+    real = safe_resolve(path)
+    from . import path_grants as _pg
+    grant = _pg.grant_for(real)
+    _assert_writable(real, grant)
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    if grant is not None and real == grant.path:
+        dfd = None              # only the file itself is granted
+    elif pol.cfg.follow_symlinks or grant is None:
+        dfd = os.open(real.parent, dir_flags)
+    else:
+        dfd = _open_beneath(grant.path, real.parent, dir_flags | os.O_NOFOLLOW, 0)
+    if dfd is not None:
+        try:
+            if _replace_in_dir(dfd, real.name, data):
+                return
+        finally:
+            os.close(dfd)
+    with safe_open(real, "wb") as f:
+        f.write(data)
+
+
+def _replace_in_dir(dfd: int, name: str, data: bytes) -> bool:
+    """Temp file + rename inside the directory *dfd*. False = nothing was
+    touched and the caller should write in place."""
+    mode = 0o600                # as safe_open creates files
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        # A symlink here was planted after the check: safe_open refuses it.
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1 or st.st_uid != os.geteuid():
+            return False
+        if not os.access(name, os.W_OK, dir_fd=dfd):
+            return False        # read-only file: fail as an in-place write does
+        mode = stat.S_IMODE(st.st_mode)
+    tmp = f".owncoder-{secrets.token_hex(8)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                     | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=dfd)
+    except PermissionError:
+        return False
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except OSError:
+            pass
+        raise
+    return True
 
 
 def _open_beneath(base: Path, real: Path, flags: int, mode: int) -> int:

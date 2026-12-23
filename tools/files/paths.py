@@ -143,26 +143,44 @@ def _gated() -> bool:
     return _config is not None and _sec_policy.is_configured()
 
 
-def _read_text(fpath: Path) -> str:
-    """Read *fpath* through security.fs.safe_open (fd walk, O_NOFOLLOW on
+class NotUtf8Error(ValueError):
+    """A file that cannot be edited as text without damaging it."""
+
+
+def _read_text(fpath: Path, *, lossy: bool = False) -> str:
+    """Text of *fpath*. The edit tools write the whole string back, so a file
+    that is not valid UTF-8 raises instead of having its other bytes replaced
+    by U+FFFD; *lossy* is for display only.
+
+    Reads through security.fs.safe_open (fd walk, O_NOFOLLOW on
     every component): a path checked by _resolve can be swapped for a symlink
     by a concurrent sandboxed command before a plain open() follows it."""
     if _gated():
         from agent.security import fs as _sec_fs
         with _sec_fs.safe_open(fpath, "rb") as f:
-            return f.read().decode("utf-8", errors="replace")
-    return fpath.read_text(encoding="utf-8", errors="replace")
+            raw = f.read()
+    else:
+        raw = fpath.read_bytes()
+    if lossy:
+        return raw.decode("utf-8", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise NotUtf8Error(
+            f"{fpath.name} is not UTF-8 (byte 0x{raw[e.start]:02x} at offset {e.start}); "
+            "editing it as text would damage it. Nothing was changed. Convert it first "
+            "(e.g. iconv) if the user agrees, or edit the bytes with a script.") from None
 
 
 def _write_text(fpath: Path, content: str) -> None:
-    """Write *fpath* through security.fs.safe_open — see _read_text. Also
+    """Replace *fpath* in one step through security.fs.atomic_write, which
     re-applies the write-deny gate at the moment of the write."""
     if _gated():
         from agent.security import fs as _sec_fs
-        with _sec_fs.safe_open(fpath, "wb") as f:
-            f.write(content.encode("utf-8"))
+        _sec_fs.atomic_write(fpath, content.encode("utf-8"))
         return
-    fpath.write_text(content, encoding="utf-8")
+    from agent._atomic import write_text_atomic
+    write_text_atomic(fpath, content)
 
 
 def _disk_path(path: str) -> str:

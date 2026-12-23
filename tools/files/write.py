@@ -3,7 +3,7 @@ from __future__ import annotations
 from agent.core import revisions
 from agent.tools import register
 from agent.tools.rules import get_rules
-from .paths import _gated, _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, _read_text, _write_text
+from .paths import _gated, _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
 
 
 @register(
@@ -53,7 +53,10 @@ def write_file(path: str, content: str, expect_rev: str | None = None,
 
     replaced_lines = 0
     if fpath.exists():
-        original = _read_text(fpath)
+        try:
+            original = _read_text(fpath)
+        except NotUtf8Error as e:
+            return {"error": str(e), "path": path}
         replaced_lines = len(original.splitlines())
         _undo_stack[path] = original
         diff_lines = list(

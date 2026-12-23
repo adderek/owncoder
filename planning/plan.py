@@ -9,11 +9,16 @@ Persistence is one JSON file per plan: `.agent/plans/{plan_id}.json`.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+from agent._atomic import write_text_atomic
+
+logger = logging.getLogger(__name__)
 
 
 PLAN_STATUSES = ("pending", "active", "completed", "aborted", "stashed", "paused")
@@ -198,7 +203,7 @@ def save_plan(plan: Plan) -> Path:
     d = _get_plans_dir()
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{plan.id}.json"
-    path.write_text(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomic(path, json.dumps(plan.to_dict(), indent=2, ensure_ascii=False))
     return path
 
 
@@ -209,7 +214,8 @@ def load_plan(plan_id: str) -> Plan | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return Plan.from_dict(data)
-    except Exception:
+    except Exception as exc:
+        logger.warning("plan file unreadable: %s (%s)", path, exc)
         return None
 
 
@@ -221,8 +227,8 @@ def list_plans() -> list[Plan]:
     for p in sorted(d.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
         try:
             out.append(Plan.from_dict(json.loads(p.read_text(encoding="utf-8"))))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("plan file unreadable: %s (%s)", p, exc)
     return out
 
 

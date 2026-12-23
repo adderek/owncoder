@@ -213,12 +213,9 @@ def _derive_with(passphrase: str, salt: bytes, params: dict) -> bytes:
 
 def _write_private(path: Path, data: bytes) -> None:
     """Write 0600 from creation — never world-readable, not even briefly."""
+    from agent._atomic import write_bytes_atomic
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
+    write_bytes_atomic(path, data, 0o600)
 
 
 def _require_key() -> bytes:
@@ -341,7 +338,8 @@ def write_text(path: Path | str, text: str) -> bool:
         # readable; the sealed copy replaces it rather than shadowing it.
         _unlink_quietly(p)
     else:
-        p.write_text(text, encoding="utf-8")
+        from agent._atomic import write_text_atomic
+        write_text_atomic(p, text)
     return True
 
 
@@ -373,7 +371,8 @@ def read_json(path: Path | str) -> Any | None:
         return None
     try:
         return json.loads(raw)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        logger.warning("damaged JSON, ignored: %s (%s)", path, exc)
         return None
 
 

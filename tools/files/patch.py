@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from agent.tools.rules import get_rules
-from .paths import _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, _read_text, _write_text
+from .paths import _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
 
 
 def _apply_unified_diff(original: str, patch: str) -> str:
@@ -70,7 +70,10 @@ def patch_file(path: str, unified_diff: str, expect_rev: str | None = None) -> d
     if not fpath.exists():
         return {"error": f"File not found: {path}"}
 
-    original = _read_text(fpath)
+    try:
+        original = _read_text(fpath)
+    except NotUtf8Error as e:
+        return {"error": str(e), "path": path}
     # Hash what we are about to patch, not a second read of the same file.
     rev_error = revisions.check(path, fpath, expect_rev, content=original)
     if rev_error is not None:

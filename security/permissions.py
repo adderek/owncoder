@@ -327,7 +327,8 @@ def save_file_rule(config: "Config", rule: "PermissionRule") -> Path:
             existing = []
     existing.append({"tool": rule.tool, "match": rule.match,
                      "verdict": rule.verdict, "reason": rule.reason})
-    path.write_text(json.dumps({"rules": existing}, indent=2) + "\n", encoding="utf-8")
+    from agent._atomic import write_text_atomic
+    write_text_atomic(path, json.dumps({"rules": existing}, indent=2) + "\n")
     load_file_rules(config)
     return path
 

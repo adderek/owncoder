@@ -398,17 +398,21 @@ def save_session(session: Session, messages: list[dict], touch: bool = True) -> 
     data = _session_to_data(session, stripped)
 
     # Determine file path
+    renamed_from = None
     if session._file_path is not None:
         expected = sdir / _session_filename(session)
-        if session._file_path != expected and vault.exists(session._file_path):
-            vault.unlink(session._file_path)
+        if session._file_path != expected:
+            renamed_from = session._file_path
         session._file_path = expected
     else:
         session._file_path = sdir / _session_filename(session)
 
     # vault.write_json seals the payload in vault mode and writes plain JSON
     # otherwise; either way the path here is the logical one.
-    vault.write_json(session._file_path, data)
+    written = vault.write_json(session._file_path, data)
+    # Only after the new file exists: a failed write must not cost the old one.
+    if written and renamed_from is not None and vault.exists(renamed_from):
+        vault.unlink(renamed_from)
     if old_mtime:
         _restore_mtime(session._file_path, old_mtime)
 

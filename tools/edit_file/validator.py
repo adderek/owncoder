@@ -145,8 +145,11 @@ def _validate_chunk(
     if path in file_cache:
         _, original = file_cache[path]
     else:
-        from agent.tools.files.paths import _read_text
-        original = _read_text(fpath)
+        from agent.tools.files.paths import NotUtf8Error, _read_text
+        try:
+            original = _read_text(fpath)
+        except NotUtf8Error as e:
+            return None, err("not_utf8", str(e))
         file_cache[path] = (fpath, original)
 
     # The pin is checked against the very bytes this chunk is validated against,

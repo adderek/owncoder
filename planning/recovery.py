@@ -20,6 +20,8 @@ import traceback as _tb
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
+from agent._atomic import write_text_atomic
+
 
 RECOVERY_STATUSES = ("pending", "recovered", "ignored", "resolved")
 
@@ -86,7 +88,7 @@ def record_crash(
         text = redact(text, _recovery_config)
     except Exception:
         pass
-    p.write_text(text, encoding="utf-8")
+    write_text_atomic(p, text)
     return p
 
 
@@ -119,7 +121,7 @@ def set_status(session_id: str, status: str) -> None:
     data["status"] = status
     if status == "recovered":
         data["recovered_at"] = time.time()
-    p.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomic(p, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def delete(session_id: str) -> bool:

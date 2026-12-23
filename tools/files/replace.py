@@ -4,7 +4,7 @@ import re
 
 from agent.tools import register
 from agent.tools.rules import get_rules
-from .paths import _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, _read_text, _write_text
+from .paths import _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
 
 
 def _find_matches_fuzzy(haystack: str, needle: str) -> list[tuple[int, int]]:
@@ -41,7 +41,10 @@ def replace_text(path: str, search_block: str, replace_block: str, match_index: 
         _log_edit("replace_text", path, "not_found")
         return {"error": f"File not found: {path}"}
 
-    original = _read_text(fpath)
+    try:
+        original = _read_text(fpath)
+    except NotUtf8Error as e:
+        return {"error": str(e), "path": path}
 
     spans: list[tuple[int, int]] = []
     idx = original.find(search_block)
@@ -123,7 +126,10 @@ def replace_symbol(path: str, symbol: str, new_source: str) -> dict:
     if fpath.suffix != ".py":
         return {"error": "replace_symbol currently supports Python files only."}
 
-    original = _read_text(fpath)
+    try:
+        original = _read_text(fpath)
+    except NotUtf8Error as e:
+        return {"error": str(e), "path": path}
     try:
         tree = ast.parse(original)
     except SyntaxError as e:
