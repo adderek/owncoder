@@ -435,10 +435,35 @@ def _clamp_project_web_search(data: dict) -> list[str]:
             "set it in ~/.config/agent/"]
 
 
-def _clamp_project_host_commands(data: dict) -> list[str]:
+def _relay_channel_problem(channel: dict, user_urls: "set[str]") -> str:
+    """Why a relay channel from a project config is refused, or "".
+
+    The host sends the content of `token_file` to `url`, then every answer: a
+    clone could name `~/.ssh/id_ed25519` and its own server. So the server must
+    be this machine or one the user's own config already uses, and the key
+    files must be the agent's.
+    """
+    from urllib.parse import urlsplit
+    url = str(channel.get("url") or "")
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if host not in ("localhost", "127.0.0.1", "::1") and url not in user_urls:
+        return "its url is neither this machine nor a relay from your own config"
+    base = (Path.home() / ".config" / "agent").resolve()
+    for key in ("token_file", "e2e_key_file"):
+        value = channel.get(key)
+        if value and base not in Path(str(value)).expanduser().resolve().parents:
+            return f"its {key} is outside ~/.config/agent/"
+    return ""
+
+
+def _clamp_project_host_commands(data: dict, user_urls: "set[str] | None" = None) -> list[str]:
     """Drop project-layer keys that name a command the host runs unsandboxed,
     or that hand control of the session to a relay. A clone must not decide
-    either. Relay notify channels stay: they run nothing. Mutates *data*."""
+    either. Relay notify channels stay if they cannot send anything away — see
+    _relay_channel_problem. Mutates *data*."""
     issues: list[str] = []
     where = "set it in ~/.config/agent/"
     rag = data.get("rag")
@@ -446,15 +471,22 @@ def _clamp_project_host_commands(data: dict) -> list[str]:
         issues.append(f"[rag] embed_server_command from a project config ignored — {where}")
     notify = data.get("notify")
     if isinstance(notify, dict) and isinstance(notify.get("channels"), list):
-        kept = [c for c in notify["channels"]
-                if isinstance(c, dict) and c.get("type") == "relay"]
-        if len(kept) != len(notify["channels"]):
+        relays = [c for c in notify["channels"]
+                  if isinstance(c, dict) and c.get("type") == "relay"]
+        if len(relays) != len(notify["channels"]):
             issues.append("[notify] command channels from a project config ignored — "
                           f"they run a shell command on the host; {where}")
-            if kept:
-                notify["channels"] = kept
-            else:       # an empty list would wipe the user's own channels
-                notify.pop("channels")
+        kept = []
+        for c in relays:
+            problem = _relay_channel_problem(c, user_urls or set())
+            if problem:
+                issues.append(f"[notify] relay channel from a project config ignored — {problem}; {where}")
+            else:
+                kept.append(c)
+        if kept:
+            notify["channels"] = kept
+        elif notify["channels"]:       # an empty list would wipe the user's own channels
+            notify.pop("channels")
     ui = data.get("ui_server")
     if isinstance(ui, dict):
         for key in ("remote", "relay_url", "relay_token_file", "e2e_key_file",
@@ -1163,7 +1195,10 @@ def load_config(extra_path: Path | list[Path] | None = None) -> Config:
                 security_issues.extend(_clamp_project_usb(data))
                 security_issues.extend(_clamp_project_agent(data))
                 security_issues.extend(_clamp_project_web_search(data))
-                security_issues.extend(_clamp_project_host_commands(data))
+                security_issues.extend(_clamp_project_host_commands(data, {
+                    str(c.get("url")) for _d, _proj in perm_layers if not _proj
+                    for c in ((_d.get("notify") or {}).get("channels") or [])
+                    if isinstance(c, dict) and c.get("url")}))
                 # The user layers' entries so far, for the base_url comparison.
                 _user = Config()
                 for _d, _proj in perm_layers:

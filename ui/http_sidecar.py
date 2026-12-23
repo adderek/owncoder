@@ -106,7 +106,9 @@ function row(cls, text) { const d = document.createElement('div'); d.className =
 function mdRow(cls, raw) { const d = document.createElement('div'); d.className = 'row ' + cls; d.dataset.raw = raw; d.innerHTML = renderMd(raw); log.appendChild(d); d.scrollIntoView({block: 'end'}); return d; }
 let streamEl = null;
 async function boot() {
-  const s = await (await fetch('/api/state')).json();
+  const r = await fetch('/api/state');
+  const s = await r.json();
+  if (!r.ok) { row('sys', s.error || ('HTTP ' + r.status)); return; }
   document.getElementById('model').textContent = s.model || '?';
   document.getElementById('sess').textContent = s.session_name || (s.session || '').slice(0, 8);
   document.getElementById('tok').textContent = (s.tokens || 0).toLocaleString() + '/' + (s.ctx_window || 0).toLocaleString();
@@ -262,7 +264,7 @@ class _SidecarServer:
     def __init__(self, inner: "UIServerProtocol") -> None:
         from agent.ui_server.auth import AuthState
         self._inner = inner
-        self.auth = AuthState()   # per-process token, gates POST
+        self.auth = AuthState()   # per-process token, gates every /api/ call
         self.bus = _EventBus()
         self.busy = False
         self.permission_fut: asyncio.Future | None = None
@@ -398,11 +400,12 @@ def _make_sidecar_handler(wrapped: "_SidecarServer"):
         def _check_auth(self) -> bool:
             """Origin/Host guard on every request (DNS-rebinding).
 
-            Reads stay token-free (a mirror of the turn the terminal shows).
-            Writes — /api/chat, /api/permission — need the per-process token:
-            loopback alone admits every local process, including a sandboxed
-            background job when security.network is on, and that job could
-            otherwise approve the agent's own permission prompts.
+            Everything but the empty page and its assets also needs the
+            per-process token (_check_token): Origin and Host are only honest
+            in a browser, and loopback alone admits every local process,
+            including a sandboxed background job when security.network is on —
+            that job could read the conversation or approve the agent's own
+            permission prompts.
             """
             from agent.ui_server.auth import origin_host_error, validate_origin_host
             if not validate_origin_host(self):
@@ -454,9 +457,11 @@ def _make_sidecar_handler(wrapped: "_SidecarServer"):
                 content_type, body = _STATIC_ASSETS[self.path]
                 self._bytes(body, content_type)
             elif self.path == "/api/state":
-                self._json(self._state())
+                if self._check_token():
+                    self._json(self._state())
             elif self.path == "/api/events":
-                self._sse()
+                if self._check_token():
+                    self._sse()
             else:
                 self._json({"error": "not found — sidecar mode is a companion view; "
                                       "use --ui http for the full control surface"}, 404)

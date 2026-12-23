@@ -672,6 +672,49 @@ def _grant_overlays(root: Path) -> tuple[list[Path], list[Path]]:
     return list(dict.fromkeys(deny)), list(dict.fromkeys(masks))
 
 
+def _is_secret_path(p: Path, base: Path) -> bool:
+    """Would *p* be masked, judged by its name alone (it need not exist)?"""
+    from . import fs as _fs
+    from . import path_policy as _pp
+    globs = policy.get().cfg.read_deny_globs
+    if globs is None:
+        globs = _fs._DEFAULT_READ_DENY_GLOBS
+    rel = str(p.relative_to(base))
+    return (any(fnmatch.fnmatch(p.name, g) or fnmatch.fnmatch(rel, g) for g in globs)
+            or _pp.max_access(p).max < _pp.Access.LIST)
+
+
+def _pinned_dirs(secrets: list[Path], root: Path) -> list[Path]:
+    """Directories whose name is what makes a file in them a secret.
+
+    `.aws/credentials` is masked because of where it lies: after `mv .aws x`
+    the next command's scan no longer recognises `x/credentials` and shows it.
+    Mounting such a directory onto itself makes the kernel refuse to rename or
+    remove it (EBUSY). Only writable places need it.
+    """
+    grants = _external_grants(root)
+    named: dict[tuple[Path, str], bool] = {}
+    out: dict[Path, None] = {}
+    for p in secrets:
+        if _under_root(p, root):
+            base = root
+        else:
+            grant = next((g for g in reversed(grants) if _under_root(p, g.path)), None)
+            if grant is None or grant.mode != "rw" or grant.path == p:
+                continue
+            base = grant.path
+        if (base, p.name) not in named:
+            named[base, p.name] = _is_secret_path(base / "_" / p.name, base)
+        if named[base, p.name]:
+            continue            # recognised by its own name wherever it goes
+        parts = p.relative_to(base).parts
+        for i in range(len(parts) - 1):
+            moved = base.joinpath(*parts[:i], "_", *parts[i + 1:])
+            if not _is_secret_path(moved, base):
+                out[base.joinpath(*parts[:i + 1])] = None
+    return sorted(out, key=lambda d: len(d.parts))
+
+
 def _all_overlays(root: Path) -> tuple[list[Path], list[Path]]:
     """Project and grant overlays for one command."""
     deny, masks = _sandbox_overlays(root)
@@ -1064,6 +1107,11 @@ def _bwrap_argv(argv: list[str], *, cwd: Path, network: bool, seccomp_fd: int | 
             a += ["--dev-bind", p, p]
     except Exception:
         logger.warning("usb: sandbox binds skipped", exc_info=True)
+    deny_paths, secret_paths = overlays if overlays is not None else _all_overlays(root)
+    # Before every read-only bind below, which must stay on top.
+    pinned = _pinned_dirs(secret_paths, root)
+    for p in pinned:
+        a += ["--bind", str(p), str(p)]
     # Real dirs only, re-bound read-only even under a grant (an rw grant must
     # not make the interpreter writable); symlinked aliases are recreated as
     # links — mounting onto one fails (see _interpreter_aliases).
@@ -1094,7 +1142,6 @@ def _bwrap_argv(argv: list[str], *, cwd: Path, network: bool, seccomp_fd: int | 
     # otherwise bypass the gate and rewrite grants/permissions/core. Paths are
     # concrete and exist (matched by walk), so a plain --ro-bind is safe here.
     # Anything under the read-only agent directory is already covered.
-    deny_paths, secret_paths = overlays if overlays is not None else _all_overlays(root)
     for p in deny_paths:
         if ro_agent is not None and _under_root(p, ro_agent):
             continue
@@ -1113,7 +1160,7 @@ def _bwrap_argv(argv: list[str], *, cwd: Path, network: bool, seccomp_fd: int | 
         raise SandboxUnavailable(
             f"bwrap command line has {len(a)} arguments; bubblewrap refuses more "
             f"than {mask_scan.BWRAP_MAX_ARGS}. This tree needs "
-            f"{len(deny_paths) + len(secret_paths)} masks/read-only binds and the "
+            f"{len(deny_paths) + len(secret_paths) + len(pinned)} masks/read-only binds and the "
             f"command itself has {len(argv)} arguments. Lower "
             "security.mask_scan_max_matches, narrow read_deny_globs / "
             "write_deny_globs, or shorten the command."
@@ -1171,6 +1218,10 @@ def _firejail_argv(argv: list[str], *, cwd: Path, network: bool,
     # fs gate's read-deny protection. --blacklist makes the path inaccessible.
     for p in secret_paths:
         a += [f"--blacklist={p}"]
+    # A mount keeps the directory from being renamed; firejail as a normal user
+    # can only make it a read-only one.
+    for p in _pinned_dirs(secret_paths, pol.root):
+        a += [f"--read-only={p}"]
     if not network:
         a += ["--net=none"]
     a += ["--"] + argv

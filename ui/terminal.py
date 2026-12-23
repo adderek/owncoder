@@ -945,7 +945,7 @@ def run_ui(agent: "Agent", session=None):
         try:
             server, httpd = start_http_sidecar(
                 server,
-                getattr(agent.config.ui, "http_host", "127.0.0.1"),
+                getattr(agent.config.ui, "http_sidecar_host", "127.0.0.1"),
                 int(getattr(agent.config.ui, "http_port", 8180)),
             )
             shown_host = "127.0.0.1" if httpd.server_address[0] in ("0.0.0.0", "") else httpd.server_address[0]

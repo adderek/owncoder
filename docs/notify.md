@@ -52,7 +52,9 @@ channel; per-question policy decides whether agent answers are accepted.
   injection path into the agent.
 - Command channels come only from `~/.config/agent/`; in a project config they
   are ignored (they run a shell command on the host). Relay channels may be
-  declared per project.
+  declared per project when the relay runs on this machine (or your own config
+  already names its `url`) and `token_file` / `e2e_key_file` lie under
+  `~/.config/agent/`: the host sends the token file's content to that `url`.
 - Command channels: message goes to the command's stdin, never interpolated
   into the command line.
 - Relay: agent connects outbound only (no listening port), token auth. Do not

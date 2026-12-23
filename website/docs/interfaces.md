@@ -97,7 +97,7 @@ A companion browser view that runs next to `textual` or `simple`. It mirrors the
 agent chat --ui textual --http-sidecar
 ```
 
-or set `http_sidecar = true` under `[ui]`. The sidecar uses `http_host` and `http_port` and prints a `?token=` URL at start. It serves plain HTTP.
+or set `http_sidecar = true` under `[ui]`. The sidecar uses `http_port` and prints a `?token=` URL at start; reading the conversation needs that token too. It serves plain HTTP, so it listens on `127.0.0.1` only; set `http_sidecar_host = "0.0.0.0"` to reach it from other machines (`http_host` applies to `--ui http`).
 
 ## One-shot: `agent run`
 

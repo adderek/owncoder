@@ -321,6 +321,7 @@ class UIConfig:
     # port. The token / approved-browser cookie still gate every request; approval
     # prompts show the Host so a DNS-rebinding page stands out. Also --allow-any-host.
     http_allow_any_host: bool = False
+    http_sidecar_host: str = "127.0.0.1"  # sidecar bind address; it serves plain HTTP, so LAN exposure is opt-in
     http_sidecar: bool = False  # run a companion browser view alongside textual/simple mode (see ui/http_sidecar.py)
     allowed_hosts: list = field(default_factory=list)  # extra Origin/Host names accepted by the HTTP UI beyond loopback (e.g. ["192.168.31.42"] for LAN access); also settable via --allow-host
     q_summaries: bool = False
