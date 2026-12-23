@@ -116,16 +116,27 @@ _ENOSYS_SYSCALLS = [
 ]
 
 
+#: Why the last build_filter_fd() returned None, for the refusal text.
+problem = ""
+
+
+def _fail(why: str) -> None:
+    global problem
+    problem = why
+    logger.warning("seccomp filter unavailable: %s", why)
+
+
 def _load_lib() -> ctypes.CDLL | None:
-    name = ctypes.util.find_library("seccomp")
-    if not name:
-        return None
+    # find_library needs ldconfig or a compiler; the soname works without.
+    name = ctypes.util.find_library("seccomp") or "libseccomp.so.2"
     try:
         lib = ctypes.CDLL(name)
     except OSError:
+        _fail("the library libseccomp is not installed")
         return None
     if not hasattr(lib, "seccomp_rule_add_array"):
-        return None  # libseccomp too old for arg-filtered rules
+        _fail("the installed libseccomp is too old")    # no arg-filtered rules
+        return None
 
     lib.seccomp_init.restype = ctypes.c_void_p
     lib.seccomp_init.argtypes = [ctypes.c_uint32]
@@ -146,34 +157,31 @@ def _load_lib() -> ctypes.CDLL | None:
     return lib
 
 
-_lib: ctypes.CDLL | None | bool = False  # False = not yet loaded
+_lib: ctypes.CDLL | None = None
 
 
 def _get_lib() -> ctypes.CDLL | None:
     global _lib
-    if _lib is False:
+    if _lib is None:        # a miss is retried: installing it needs no restart
         _lib = _load_lib()
-        if _lib is None:
-            logger.warning(
-                "libseccomp not found — sandbox will run WITHOUT syscall "
-                "filtering (install libseccomp for full isolation)"
-            )
-    return _lib  # type: ignore[return-value]
+    return _lib
 
 
 def build_filter_fd() -> int | None:
-    """Return readable fd with compiled BPF, or None if unavailable."""
+    """Return readable fd with compiled BPF, or None when the complete filter
+    cannot be built; `problem` then says why."""
     lib = _get_lib()
     if lib is None:
         return None
 
     ctx = lib.seccomp_init(_SCMP_ACT_ALLOW)
     if not ctx:
-        logger.warning("seccomp_init failed")
+        _fail("seccomp_init failed")
         return None
 
     ctx_ptr = ctypes.c_void_p(ctx)
     skipped = []
+    failed = []             # a filter with holes is no filter: refuse it
     for name in _BLOCKED_SYSCALLS:
         nr = lib.seccomp_syscall_resolve_name(name.encode())
         if nr < 0:
@@ -181,7 +189,7 @@ def build_filter_fd() -> int | None:
             continue
         ret = lib.seccomp_rule_add_array(ctx_ptr, _SCMP_ACT_ERRNO_EPERM, nr, 0, None)
         if ret != 0:
-            logger.warning("seccomp_rule_add %s failed: %d", name, ret)
+            failed.append(f"{name} ({ret})")
 
     for name in _ENOSYS_SYSCALLS:
         nr = lib.seccomp_syscall_resolve_name(name.encode())
@@ -190,7 +198,7 @@ def build_filter_fd() -> int | None:
             continue
         ret = lib.seccomp_rule_add_array(ctx_ptr, _SCMP_ACT_ERRNO_ENOSYS, nr, 0, None)
         if ret != 0:
-            logger.warning("seccomp_rule_add %s failed: %d", name, ret)
+            failed.append(f"{name} ({ret})")
 
     # clone: deny only namespace-creating invocations (one masked-equality rule
     # per flag, since libseccomp cannot express "any of these bits set").
@@ -202,7 +210,7 @@ def build_filter_fd() -> int | None:
                 ctx_ptr, _SCMP_ACT_ERRNO_EPERM, clone_nr, 1, ctypes.byref(cmp)
             )
             if ret != 0:
-                logger.warning("seccomp_rule_add clone flag %#x failed: %d", flag, ret)
+                failed.append(f"clone {flag:#x} ({ret})")
 
     # clone3 carries its flags in a struct we cannot inspect; deny it with
     # ENOSYS so glibc falls back to clone (which is flag-filtered above).
@@ -210,10 +218,15 @@ def build_filter_fd() -> int | None:
     if clone3_nr >= 0:
         ret = lib.seccomp_rule_add_array(ctx_ptr, _SCMP_ACT_ERRNO_ENOSYS, clone3_nr, 0, None)
         if ret != 0:
-            logger.warning("seccomp_rule_add clone3 failed: %d", ret)
+            failed.append(f"clone3 ({ret})")
 
     if skipped:
         logger.debug("seccomp: unknown syscalls on this arch: %s", skipped)
+
+    if failed:
+        lib.seccomp_release(ctx_ptr)
+        _fail("libseccomp rejected rules for " + ", ".join(failed))
+        return None
 
     r_fd, w_fd = os.pipe()
     ret = lib.seccomp_export_bpf(ctx_ptr, w_fd)
@@ -221,7 +234,7 @@ def build_filter_fd() -> int | None:
     lib.seccomp_release(ctx_ptr)
 
     if ret != 0:
-        logger.warning("seccomp_export_bpf failed: %d", ret)
+        _fail(f"seccomp_export_bpf failed ({ret})")
         os.close(r_fd)
         return None
 

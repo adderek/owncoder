@@ -85,6 +85,7 @@ def _apply_env_overrides(config: Config) -> None:
         "AGENT_TOOL_COMPACTION_PROMPT_PATH": ("tool_compaction", "prompt_path"),
         "AGENT_SECURITY_BACKEND": ("security", "sandbox_backend"),
         "AGENT_SECURITY_REQUIRE_SANDBOX": ("security", "require_sandbox"),
+        "AGENT_SECURITY_REQUIRE_SECCOMP": ("security", "require_seccomp"),
         "AGENT_SECURITY_NETWORK": ("security", "network"),
         "AGENT_SECURITY_NETWORK_ISOLATION": ("security", "network_isolation"),
         "AGENT_SECURITY_CPU_SECONDS": ("security", "cpu_seconds"),
@@ -618,7 +619,7 @@ def _merge_permissions(config: Config, layers: list[tuple[dict, bool]]) -> None:
 # setting is how a hostile repo gets a foothold. See docs/hooks-trust-boundary.md
 # (hand-off item 6) — same trust boundary as [[hooks.entries]], clamped rather
 # than approved, because these are values rather than executable shell.
-_SEC_SAFER_TRUE = ("require_sandbox", "redact_tool_output", "airgap",
+_SEC_SAFER_TRUE = ("require_sandbox", "require_seccomp", "redact_tool_output", "airgap",
                    "guard_tool_injection")
 _SEC_SAFER_FALSE = ("follow_symlinks",)
 _SEC_SAFER_LOWER = ("cpu_seconds", "wall_seconds", "rss_mb", "nproc",

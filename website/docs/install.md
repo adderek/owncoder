@@ -12,6 +12,7 @@ installs below pull from the GitHub repository.
 | `uv` | for the one-liner and `uv tool` | The one-liner installs it if absent. |
 | `ripgrep` (`rg`) | no | Faster search. Without it a slower path is used. |
 | `bubblewrap` or `firejail` | Linux | The sandbox for shell and web tools. Without one, those tools refuse to run. |
+| `libseccomp` | Linux, with `bubblewrap` | The sandbox's syscall filter. Most distributions have it already. Without it, sandboxed commands are refused. |
 | `pasta` (package `passt`) | Linux, for network | Gives sandboxed commands an isolated network. Without it, web tools and commands that ask for network are refused. |
 | An LLM endpoint | yes | Any OpenAI-compatible server: llama.cpp, vLLM, Ollama, LM Studio, or a hosted API. |
 

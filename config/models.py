@@ -601,6 +601,10 @@ class SecurityConfig:
     """Sandbox + filesystem confinement for tool calls."""
     sandbox_backend: str = "auto"
     require_sandbox: bool = True
+    # Refuse commands when the bwrap syscall filter cannot be built (libseccomp
+    # missing). False = run in bwrap without it. No effect with
+    # require_sandbox = false, or on firejail, which has its own filter.
+    require_seccomp: bool = True
     network: str = "off"
     # How network="on" is given to a bwrap command (security/runner.py):
     #   "netns" — own network namespace via pasta (passt): the internet and

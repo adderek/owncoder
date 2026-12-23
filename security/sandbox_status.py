@@ -5,6 +5,7 @@ live policy config, so it shows what the next command will actually use.
 """
 from __future__ import annotations
 
+import os
 import time
 
 _USAGE = "usage: /sandbox status | scan"
@@ -45,8 +46,19 @@ def run_sandbox_command(config, arg: str = "") -> str:
     net = getattr(cfg, "network", "off")
     if net == "on" and refusal:
         net = f"on, but refused — {refusal}"
+    syscalls = "firejail's own" if backend == "firejail" else "none"
+    if backend == "bwrap":
+        fd = runner.seccomp_filter.build_filter_fd()
+        if fd is not None:
+            os.close(fd)
+            syscalls = "on"
+        elif runner._seccomp_required():
+            syscalls = "commands refused — " + runner._seccomp_refusal()
+        else:
+            syscalls = f"OFF — {runner.seccomp_filter.problem}"
     lines += [
         f"backend      {backend}",
+        f"syscalls     {syscalls}  (security.require_seccomp)",
         f"network      {net}  (isolation: {getattr(cfg, 'network_isolation', 'netns')})",
         f"root         {pol.root}",
         f"time budget  {timeout:g}s  (security.mask_scan_timeout_s)",

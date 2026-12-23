@@ -28,10 +28,11 @@ Shell commands (`run_shell`, `run_argv`) run inside bubblewrap with a seccomp fi
 [security]
 sandbox_backend = "auto"   # auto | bwrap | firejail | none
 require_sandbox = true     # default; refuse to run commands if no backend is found
+require_seccomp = true     # default; refuse to run commands without the syscall filter
 network         = "off"    # off | on
 ```
 
-`require_sandbox` defaults to true: with no backend available the agent refuses host execution instead of silently running unconfined. A project-level `agent.toml` can only tighten these settings, never loosen them, so a cloned repository cannot switch the sandbox off.
+`require_sandbox` defaults to true: with no backend available the agent refuses host execution instead of silently running unconfined. `require_seccomp` does the same when `libseccomp` is missing and bubblewrap would run without its syscall filter; the refusal says why and who can change it. A project-level `agent.toml` can only tighten these settings, never loosen them, so a cloned repository cannot switch the sandbox off.
 
 Network access can be enabled per command (`network = "on"`). Such a command gets its own network namespace through `pasta` (package `passt`): internet and LAN work, host loopback services do not. Without `pasta` it is refused, with a message saying why and who can change it; web search and fetch are refused too, while hooks and checks run offline. To accept the shared host network instead, set `network_isolation = "host"` in your user config (`"auto"` shares it only when `pasta` is missing). A project config cannot loosen this.
 

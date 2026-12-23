@@ -1526,6 +1526,74 @@ class TestRenameParentEscape:
         assert "s3cret" not in r.stdout
 
 
+class TestSeccompRequired:
+    @pytest.fixture
+    def no_lib(self, project, monkeypatch):
+        from agent import ui_notice
+        from agent.security import seccomp_filter
+        self.shown = []
+        monkeypatch.setattr(ui_notice, "emit", lambda t, **k: self.shown.append(t))
+        monkeypatch.setattr(sec_runner, "_REFUSALS_SHOWN", set())
+        monkeypatch.setattr(sec_runner, "_pasta_usable", lambda: True)
+        monkeypatch.setattr(sec_runner, "select_backend", lambda: "bwrap")
+        monkeypatch.setattr(seccomp_filter, "_lib", None)
+        monkeypatch.setattr(seccomp_filter, "problem", "")
+
+        def missing(name):
+            raise OSError(name)
+        monkeypatch.setattr(seccomp_filter.ctypes, "CDLL", missing)
+        # looks the library up through ldconfig, i.e. subprocess.Popen
+        monkeypatch.setattr(seccomp_filter.ctypes.util, "find_library", lambda n: None)
+        cfg = sec_policy.get().cfg
+        monkeypatch.setattr(cfg, "require_sandbox", True)
+        return cfg
+
+    @pytest.mark.parametrize("network", [False, True])
+    def test_refused_and_says_who_can_change_it(self, no_lib, monkeypatch, network):
+        monkeypatch.setattr(sec_runner.subprocess, "Popen",
+                            lambda *a, **k: pytest.fail("ran without the filter"))
+        for _ in range(2):
+            with pytest.raises(sec_runner.SeccompUnavailable) as e:
+                sec_runner.run(["true"], network=network)
+        for part in ("libseccomp is not installed", "only the user", "require_seccomp",
+                     "~/.config/agent/", "do not retry"):
+            assert part in str(e.value)
+        assert self.shown == [str(e.value)]
+
+    @pytest.mark.parametrize("key", ["require_seccomp", "require_sandbox"])
+    def test_user_can_accept_running_without(self, no_lib, monkeypatch, key):
+        monkeypatch.setattr(no_lib, key, False)
+        assert sec_runner._seccomp_fd() is None
+        assert self.shown == []
+
+    def test_missing_library_is_rechecked(self, no_lib, monkeypatch):
+        from agent.security import seccomp_filter
+        assert seccomp_filter.build_filter_fd() is None
+        monkeypatch.setattr(seccomp_filter, "_load_lib", lambda: "found")
+        assert seccomp_filter._get_lib() == "found"
+
+    def test_filter_with_a_rejected_rule_is_not_used(self, monkeypatch):
+        from agent.security import seccomp_filter
+        real = seccomp_filter._get_lib()
+        if real is None:
+            pytest.skip("libseccomp not available")
+
+        class Partial:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def seccomp_rule_add_array(self, ctx, act, nr, n, cmp):
+                return -22 if n else 0          # the clone-flag rules
+        monkeypatch.setattr(seccomp_filter, "_lib", Partial())
+        assert seccomp_filter.build_filter_fd() is None
+        assert "clone" in seccomp_filter.problem
+
+    def test_project_layer_cannot_turn_it_off(self):
+        from agent.config.loader import _security_narrows
+        assert not _security_narrows("require_seccomp", True, False)
+        assert _security_narrows("require_seccomp", False, True)
+
+
 class TestNetworkIsolation:
     """TODO-4 item 6: network=on must not mean the host network namespace."""
 
@@ -1560,7 +1628,7 @@ class TestNetworkIsolation:
         from agent import ui_notice
         shown = []
         monkeypatch.setattr(ui_notice, "emit", lambda t, **k: shown.append(t))
-        monkeypatch.setattr(sec_runner, "_REFUSAL_SHOWN", False)
+        monkeypatch.setattr(sec_runner, "_REFUSALS_SHOWN", set())
         monkeypatch.setattr(sec_runner, "_PASTA_OK", None)
         monkeypatch.setattr(sec_runner, "select_backend", lambda: "bwrap")
         monkeypatch.setattr(sec_runner.shutil, "which", lambda n: None)
@@ -1593,7 +1661,7 @@ class TestNetworkIsolation:
         from agent.core import hooks
         cfg = sec_policy.get().cfg
         monkeypatch.setattr(cfg, "network", "on")
-        monkeypatch.setattr(sec_runner, "_REFUSAL_SHOWN", True)
+        monkeypatch.setattr(sec_runner, "_REFUSALS_SHOWN", {"network"})
         monkeypatch.setattr(sec_runner, "select_backend", lambda: "bwrap")
         for usable in (False, True):
             monkeypatch.setattr(sec_runner, "_pasta_usable", lambda: usable)

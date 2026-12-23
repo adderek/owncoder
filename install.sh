@@ -50,6 +50,17 @@ if [ "$PLATFORM" = linux ] && ! have bwrap && ! have firejail; then
   Debian/Ubuntu: sudo apt install bubblewrap | Fedora: sudo dnf install bubblewrap"
 fi
 
+if [ "$PLATFORM" = linux ] && have bwrap; then
+    # ldconfig is often outside a user's PATH; no ldconfig, no verdict
+    LDCONFIG="$(PATH="$PATH:/sbin:/usr/sbin" command -v ldconfig || true)"
+    if [ -n "$LDCONFIG" ] && ! "$LDCONFIG" -p 2>/dev/null | grep -q 'libseccomp\.so'; then
+        warn "libseccomp not found.
+  bubblewrap needs it to filter system calls; without it shell commands and web
+  tools are refused.
+  Debian/Ubuntu: sudo apt install libseccomp2 | Fedora: sudo dnf install libseccomp"
+    fi
+fi
+
 if [ "$PLATFORM" = linux ] && ! have pasta; then
     warn "pasta not found.
   It gives sandboxed commands a network isolated from this machine; without it

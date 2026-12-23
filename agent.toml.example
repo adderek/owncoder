@@ -524,6 +524,8 @@ sandbox_backend    = "auto"  # "auto" | "bwrap" | "firejail" | "none"
                              # be the binary name. bwrap gets the curated seccomp
                              # filter; firejail uses its own generic one.
 require_sandbox    = true    # default: refuse host exec when no backend found
+require_seccomp    = true    # default: refuse commands when bwrap's syscall filter
+                             # cannot be built (libseccomp missing)
 network            = "off"   # "off" | "on" — allow sandboxed commands to opt into
                              # network access (run_shell/run_argv network=true)
 network_isolation  = "netns" # "netns" | "auto" | "host" — network=on gets its own

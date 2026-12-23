@@ -40,6 +40,10 @@ class NetworkRefused(SandboxUnavailable):
     """The command asked for network and cannot get an isolated one."""
 
 
+class SeccompUnavailable(SandboxUnavailable):
+    """bwrap works but the syscall filter for it cannot be built."""
+
+
 class SandboxMaskIncomplete(SandboxUnavailable):
     """The secret-mask / write-deny scan could not cover the whole tree.
 
@@ -153,7 +157,7 @@ _PASTA_DNS = "169.254.1.53"     # forwarded to the host's first nameserver
 _PASTA_OK: bool | None = None
 _PASTA_WARNED = False
 _PASTA_PROBLEM = ""             # why the probe failed, for the refusal text
-_REFUSAL_SHOWN = False
+_REFUSALS_SHOWN: set[str] = set()
 _RESOLV_CONF: Path | None = None
 
 
@@ -230,12 +234,45 @@ def network_refusal(backend: str | None = None) -> str | None:
         "it: do not retry or work around it, tell the user.")
 
 
-def _tell_user(text: str) -> None:
-    """Once per process, on the user's screen: the model may not relay it."""
-    global _REFUSAL_SHOWN
-    if _REFUSAL_SHOWN:
+def _seccomp_required() -> bool:
+    """require_sandbox = false already accepts running with no sandbox at all."""
+    cfg = policy.get().cfg
+    return bool(getattr(cfg, "require_seccomp", True) and getattr(cfg, "require_sandbox", True))
+
+
+def _seccomp_refusal() -> str:
+    return (
+        f"Command refused: the sandbox cannot filter system calls — {seccomp_filter.problem}. "
+        "Without the filter a command could reach kernel interfaces that sandbox escapes are "
+        "built on, so nothing was run. This applies to every sandboxed command, web tools "
+        "included.\n"
+        "Who can change this: only the user of this machine, outside the agent. Either "
+        "install or update libseccomp (Debian/Ubuntu: sudo apt install libseccomp2 | "
+        "Fedora: sudo dnf install libseccomp | Arch: sudo pacman -S libseccomp); no restart "
+        "needed; or accept running without the filter by setting "
+        "security.require_seccomp = false in the user config (~/.config/agent/) and "
+        "restarting the agent. The agent cannot change it and a project config cannot loosen "
+        "it: do not retry or work around it, tell the user.")
+
+
+def _seccomp_fd() -> int | None:
+    """Compiled syscall filter for bwrap; None only where the user accepted
+    running without one."""
+    fd = seccomp_filter.build_filter_fd()
+    if fd is None and _seccomp_required():
+        refusal = _seccomp_refusal()
+        audit.record("run.seccomp_refused", problem=seccomp_filter.problem)
+        _tell_user("seccomp", refusal)
+        raise SeccompUnavailable(refusal)
+    return fd
+
+
+def _tell_user(kind: str, text: str) -> None:
+    """Once per kind and process, on the user's screen: the model may not
+    relay it."""
+    if kind in _REFUSALS_SHOWN:
         return
-    _REFUSAL_SHOWN = True
+    _REFUSALS_SHOWN.add(kind)
     from agent import ui_notice
     ui_notice.emit(text)
 
@@ -264,7 +301,7 @@ def _use_netns(network: bool, backend: str) -> bool:
     refusal = network_refusal(backend)
     if refusal is not None:
         audit.record("run.network_refused", backend=backend)
-        _tell_user(refusal)
+        _tell_user("network", refusal)
         raise NetworkRefused(refusal)
     if (backend != "bwrap"
             or getattr(policy.get().cfg, "network_isolation", "netns") == "host"):
@@ -1155,7 +1192,7 @@ def _network_or_offline() -> bool:
     refusal = network_refusal()
     if refusal is None:
         return True
-    _tell_user("Hooks, checks and scanners run without network. " + refusal)
+    _tell_user("network", "Hooks, checks and scanners run without network. " + refusal)
     return False
 
 
@@ -1226,7 +1263,7 @@ def run(
         # pasta closes inherited fds, so the filter cannot ride in as one: it
         # goes through a host-private file that a shell inside pasta reopens
         # as fd 9 for bwrap.
-        fd = seccomp_filter.build_filter_fd()
+        fd = _seccomp_fd()
         sc_arg = None
         if fd is not None:
             import tempfile
@@ -1243,7 +1280,7 @@ def run(
             wrapped += ["/bin/sh", "-c", 'exec "$@" 9<"$0"', seccomp_file]
         wrapped += inner
     elif backend == "bwrap":
-        seccomp_fd = seccomp_filter.build_filter_fd()
+        seccomp_fd = _seccomp_fd()
         wrapped = _bwrap_argv(list(argv), cwd=cwd_path, network=network, seccomp_fd=seccomp_fd,
                               overlays=overlays)
     elif backend == "firejail":
