@@ -12,7 +12,7 @@ import openai
 
 from . import prompt_cache, token_stats, token_watch
 from .prompts import apply_prompt_hints, _log_llm_request, _build_call_kwargs
-from .tool_calls import _FakeToolCall, _parse_text_tool_calls, _parse_qwen_function_xml, _parse_agent_exec_xml
+from .tool_calls import _FakeToolCall, _args_span, _parse_text_tool_calls, _parse_qwen_function_xml, _parse_agent_exec_xml
 from .tool_discovery import CORE_TOOLS as _CORE_TOOLS
 
 if TYPE_CHECKING:
@@ -306,24 +306,14 @@ def _token_run_threshold(word: str, threshold: int) -> int:
 def _strip_text_tool_calls(text: str) -> str:
     """Strip call:function_name{...} fragments, keeping surrounding text.
 
-    Uses the same bracket-matching logic as _parse_text_tool_calls so nested
-    braces (rare in args) are handled correctly.
+    Finds the end of a call with the same _args_span as _parse_text_tool_calls.
     """
     parts = []
     last_end = 0
-    for m in re.finditer(r"call:\w+\s*\{", text):
-        start = m.start()
-        brace_start = text.index("{", start)
-        depth = 1
-        i = brace_start + 1
-        while depth > 0 and i < len(text):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-            i += 1
-        parts.append(text[last_end:start])
-        last_end = i
+    call_re = re.compile(r"call:\w+\s*\{")
+    while (m := call_re.search(text, last_end)) is not None:
+        parts.append(text[last_end:m.start()])
+        last_end = _args_span(text, m.end() - 1)[0]
     parts.append(text[last_end:])
     return "".join(parts).strip()
 

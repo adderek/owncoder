@@ -180,23 +180,66 @@ def _try_parse_flat_args(raw: str) -> dict | None:
     return args if args else None
 
 
+_ARGS_DECODER = json.JSONDecoder(strict=False)     # raw newlines in strings are common
+
+
+def _args_span(text: str, brace: int) -> tuple[int, bool]:
+    """(end, closed) of the ``{…}`` that opens at *brace*.
+
+    Braces inside string values are content, not structure: counting them cut
+    ``{"content": "s = '}'…"}`` in the middle, and the cut piece could still
+    be repaired into a well-formed call that wrote a truncated file. A quote
+    opens a string only where a key or value starts, and closes it only before
+    a separator, so quotes and apostrophes inside a value do not count.
+    """
+    try:
+        return _ARGS_DECODER.raw_decode(text, brace)[1], True
+    except (json.JSONDecodeError, RecursionError):
+        pass
+    depth, i, n = 0, brace, len(text)
+    quote = ""
+    prev = ""       # last non-space character outside strings
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote and re.match(r"\s*(?:[,}\]:=]|$)", text[i + 1:i + 64]):
+                quote = ""
+                prev = c
+        elif c in "\"'" and prev in ("{", "[", ",", ":", "="):
+            quote = c
+        else:
+            if c in "{[":
+                depth += 1
+            elif c in "}]":
+                depth -= 1
+                if depth == 0:
+                    return i + 1, True
+            if not c.isspace():
+                prev = c
+        i += 1
+    return n, False
+
+
 def _parse_text_tool_calls(text: str) -> list[dict] | None:
     """Parse call:function_name{...} text-based tool calls (Gemma 4, some local models)."""
     calls = []
-    for m in re.finditer(r"call:(\w+)\s*\{", text):
-        start = m.start()
-        brace_start = text.index("{", start)
-        depth = 1
-        i = brace_start + 1
-        while depth > 0 and i < len(text):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-            i += 1
+    pos = 0
+    call_re = re.compile(r"call:(\w+)\s*\{")
+    while (m := call_re.search(text, pos)) is not None:
+        brace_start = m.end() - 1
+        i, closed = _args_span(text, brace_start)
+        pos = i             # a `call:x{` inside an argument is not a call
+        if not closed:
+            # Cut off mid-call: whatever could be salvaged is not what the
+            # model meant to run or write.
+            logger.warning("text tool call %s: arguments are cut off, not run", m.group(1))
+            continue
         raw = text[brace_start:i]
         try:
-            args = json.loads(raw)
+            args = _ARGS_DECODER.decode(raw)
         except json.JSONDecodeError:
             q = re.sub(r'(?<=[{,])\s*(\w+)(?=\s*:)', r'"\1"', raw)
             q = q.replace("'", '"')
