@@ -13,6 +13,12 @@ from agent.security import host_git as _hg
 
 logger = logging.getLogger(__name__)
 
+_SNAP_PREFIX = "owncoder-snap: "
+
+
+class SnapshotError(RuntimeError):
+    """Uncommitted work could not be saved, so the step must not start."""
+
 
 @dataclass
 class RepoSnapshot:
@@ -90,7 +96,9 @@ def snapshot_step(plan_id: str, step_id: str, working_dir: str) -> list[RepoSnap
     """Snapshot all git repos under working_dir. Returns one RepoSnapshot per repo.
 
     Dirty repos get a commit; clean repos record current HEAD (no commit made).
-    Returns [] if git unavailable or no repos found.
+    Returns [] if git unavailable or no repos found. Raises SnapshotError when a
+    dirty repo could not be committed: a later revert runs `reset --hard` and
+    `clean`, which would destroy exactly the work that was not saved.
     """
     if not _git_available():
         return []
@@ -98,29 +106,46 @@ def snapshot_step(plan_id: str, step_id: str, working_dir: str) -> list[RepoSnap
     if not repos:
         return []
 
-    msg = f"owncoder-snap: {plan_id}:{step_id}"
+    msg = f"{_SNAP_PREFIX}{plan_id}:{step_id}"
     result: list[RepoSnapshot] = []
 
     for repo in repos:
         if _unsafe(repo, working_dir):
             logger.warning("snapshot: skipping %s — its git config may run commands", repo)
             continue
-        try:
-            status_out, _, _ = _git("status", "--porcelain", cwd=repo)
-            is_dirty = bool(status_out.strip())
-
-            if is_dirty:
-                _git("add", "-A", cwd=repo)
-                _git("commit", "-m", msg, cwd=repo)
-
-            sha_out, _, rc = _git("rev-parse", "HEAD", cwd=repo)
-            sha = sha_out.strip() if rc == 0 else ""
-            if sha:
-                result.append(RepoSnapshot(repo=repo, sha=sha, was_dirty=is_dirty))
-        except Exception:
-            pass
+        status_out, err, rc = _git("status", "--porcelain", cwd=repo)
+        if rc != 0:
+            raise SnapshotError(f"{repo}: git status failed: {err.strip()}")
+        committed = False
+        if status_out.strip():
+            before = _head(repo)
+            for args in (("add", "-A"), ("commit", "-m", msg)):
+                out, err, rc = _git(*args, cwd=repo)
+                if rc != 0:
+                    break
+            committed = rc == 0 and _head(repo) != before
+            # A submodule with changes of its own stays dirty in the parent
+            # after `add -A` and has nothing to commit there; it is snapshotted
+            # as its own repo. Anything else left over is unsaved work.
+            if not committed and _unsaved_changes(repo):
+                raise SnapshotError(
+                    f"{repo}: could not commit the uncommitted changes: "
+                    f"{(err or out).strip()[:300]}")
+        sha = _head(repo)
+        if sha:
+            result.append(RepoSnapshot(repo=repo, sha=sha, was_dirty=committed))
 
     return result
+
+
+def _head(repo: str) -> str:
+    out, _, rc = _git("rev-parse", "--verify", "-q", "HEAD", cwd=repo)
+    return out.strip() if rc == 0 else ""
+
+
+def _unsaved_changes(repo: str) -> bool:
+    out, _, rc = _git("status", "--porcelain", "--ignore-submodules=dirty", cwd=repo)
+    return rc != 0 or bool(out.strip())
 
 
 def revert_to_snapshots(snapshots: list[RepoSnapshot]) -> list[tuple[str, bool, str]]:
@@ -136,6 +161,13 @@ def revert_to_snapshots(snapshots: list[RepoSnapshot]) -> list[tuple[str, bool, 
             results.append((snap.repo, False, "refused: git config may run commands"))
             continue
         try:
+            # Plans saved before snapshot failures were detected may name a
+            # commit that is not a snapshot; resetting to it loses user work.
+            subject, _, rc0 = _git("log", "-1", "--format=%s", snap.sha, cwd=snap.repo)
+            if rc0 != 0 or not subject.startswith(_SNAP_PREFIX):
+                results.append((snap.repo, False,
+                                f"refused: {snap.sha[:12]} is not a snapshot commit"))
+                continue
             out1, err1, rc1 = _git("reset", "--hard", snap.sha, cwd=snap.repo)
             out2, err2, rc2 = _git("clean", "-fd", cwd=snap.repo)
             ok = rc1 == 0 and rc2 == 0

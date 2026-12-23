@@ -45,7 +45,7 @@ def _max_retries(step_max: int) -> int:
 )
 def tool_snapshot_step(plan_id: str, step_id: str) -> dict:
     from agent.planning import load_plan, save_plan
-    from agent.planning.increment import snapshot_step
+    from agent.planning.increment import SnapshotError, snapshot_step
     from agent.planning.plan import update_step
 
     plan = load_plan(plan_id)
@@ -56,7 +56,11 @@ def tool_snapshot_step(plan_id: str, step_id: str) -> dict:
     if step is None:
         return {"ok": False, "error": f"step not found: {step_id}"}
 
-    snapshots = snapshot_step(plan_id, step_id, _working_dir())
+    try:
+        snapshots = snapshot_step(plan_id, step_id, _working_dir())
+    except SnapshotError as e:
+        return {"ok": False, "error": f"snapshot failed, step not started: {e}. "
+                                      "Do not change files; tell the user."}
     refs = [s.to_dict() for s in snapshots]
     update_step(plan, step_id, snapshot_refs=refs, status="in_progress")
 
@@ -306,6 +310,15 @@ def tool_revert_step(plan_id: str, step_id: str) -> dict:
 
     snapshots = [RepoSnapshot.from_dict(r) for r in step.snapshot_refs]
     revert_results = revert_to_snapshots(snapshots)
+    failed = [f"{r}: {msg}" for r, ok, msg in revert_results if not ok]
+    if failed:
+        # Keep the refs and the retry count: nothing was put back.
+        return {
+            "ok": False,
+            "exhausted": False,
+            "reverted": [{"repo": r, "ok": ok, "message": msg} for r, ok, msg in revert_results],
+            "error": "revert failed: " + "; ".join(failed),
+        }
 
     if new_retry_count >= max_ret:
         update_step(plan, step_id, status="failed", retry_count=new_retry_count)
