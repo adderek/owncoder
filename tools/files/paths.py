@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -170,6 +172,23 @@ def _read_text(fpath: Path, *, lossy: bool = False) -> str:
             f"{fpath.name} is not UTF-8 (byte 0x{raw[e.start]:02x} at offset {e.start}); "
             "editing it as text would damage it. Nothing was changed. Convert it first "
             "(e.g. iconv) if the user agrees, or edit the bytes with a script.") from None
+
+
+# The calls of one model turn run in parallel threads, and so do sub-agents. Every
+# file-changing tool reads, computes and writes back, so two of them on one file
+# would each start from the same text and the later write would drop the other
+# edit while both report ok. One lock for all files: edits are short, and a single
+# edit_file call can touch several files.
+_edit_lock = threading.RLock()
+
+
+def one_edit_at_a_time(fn):
+    """Decorator for tools that read a file, change it and write it back."""
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with _edit_lock:
+            return fn(*args, **kwargs)
+    return locked
 
 
 def _write_text(fpath: Path, content: str) -> None:

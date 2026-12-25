@@ -3,6 +3,7 @@ from __future__ import annotations
 import shlex
 from pathlib import Path
 
+from agent.tools.files.paths import one_edit_at_a_time
 from agent.tools.rules import get_rules
 from .validator import _ValidatedChunk, _validate_chunk
 from .schema import _build_schema, _register_edit_file  # noqa: F401
@@ -83,6 +84,7 @@ def _current_view(content: str, vs: list, context: int = _CURRENT_CONTEXT_LINES)
     return "\n...\n".join(parts)
 
 
+@one_edit_at_a_time
 def edit_file(
     chunks: list[dict] | None = None,
     path: str | None = None,

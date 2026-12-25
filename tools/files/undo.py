@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from agent.tools import register
-from .paths import _resolve, _undo_stack, _write_text
+from .paths import one_edit_at_a_time, _resolve, _undo_stack, _write_text
 
 
 @register(
@@ -17,6 +17,7 @@ from .paths import _resolve, _undo_stack, _write_text
         },
     },
 )
+@one_edit_at_a_time
 def undo_file(path: str) -> dict:
     if path not in _undo_stack:
         return {"error": f"No undo snapshot for: {path}"}

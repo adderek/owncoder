@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from agent.tools.rules import get_rules
-from .paths import _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
+from .paths import one_edit_at_a_time, _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
 
 
 def _apply_unified_diff(original: str, patch: str) -> str:
@@ -51,6 +51,7 @@ def _apply_unified_diff(original: str, patch: str) -> str:
                 pass
 
 
+@one_edit_at_a_time
 def patch_file(path: str, unified_diff: str, expect_rev: str | None = None) -> dict:
     from agent.core import revisions
 

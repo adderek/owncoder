@@ -687,3 +687,42 @@ class TestSyntaxCheck:
         (work / "m.py").write_text("x = 1\n")
         r = edit_file([{"path": "m.py", "anchor": "x = 1", "replacement": "x = 2"}])
         assert r.get("ok") is True and "error" not in r
+
+
+# ── Parallel calls of one turn ────────────────────────────────────────────
+
+
+def _in_parallel(*calls):
+    """Start all calls at the same moment, each in its own thread."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    gate = threading.Barrier(len(calls))
+
+    def run(fn, kwargs):
+        gate.wait()
+        return fn(**kwargs)
+
+    with ThreadPoolExecutor(len(calls)) as ex:
+        return [f.result() for f in [ex.submit(run, fn, kw) for fn, kw in calls]]
+
+
+def test_parallel_edits_of_one_file_all_survive(work):
+    """Both edits used to report ok while the later write dropped the other."""
+    names = ["alpha", "beta", "gamma", "delta"]
+    for _ in range(20):
+        (work / "f.txt").write_text("".join(f"{n} = 0\n" for n in names))
+        results = _in_parallel(*[
+            (edit_file, {"path": "f.txt", "anchor": f"{n} = 0", "replacement": f"{n} = 1"})
+            for n in names])
+        assert all(r.get("ok") for r in results), results
+        assert (work / "f.txt").read_text() == "".join(f"{n} = 1\n" for n in names)
+
+
+def test_parallel_edit_through_different_tools(work):
+    from agent.tools.files.replace import replace_text
+    for _ in range(20):
+        (work / "f.txt").write_text("one = 0\ntwo = 0\n")
+        _in_parallel(
+            (edit_file, {"path": "f.txt", "anchor": "one = 0", "replacement": "one = 1"}),
+            (replace_text, {"path": "f.txt", "search_block": "two = 0", "replace_block": "two = 1"}))
+        assert (work / "f.txt").read_text() == "one = 1\ntwo = 1\n"

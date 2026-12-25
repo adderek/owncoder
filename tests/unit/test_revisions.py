@@ -314,3 +314,17 @@ class TestJournal:
     def test_nothing_recorded_when_off(self, off):
         write_file("f.py", "x = 1\n")
         assert checkpoint.journal_entries()[-1]["pinned"] is None
+
+
+def test_parallel_edits_pinned_to_one_revision(warn):
+    """Two edits of one turn, both made from the same text: the second must be
+    refused because the first changed the file, not applied over it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    write_file("f.txt", "one = 0\ntwo = 0\n")
+    rev = _rev("f.txt")
+    with ThreadPoolExecutor(2) as ex:
+        results = [f.result() for f in [
+            ex.submit(edit_file, path="f.txt", anchor=f"{n} = 0", replacement=f"{n} = 1", expect_rev=rev)
+            for n in ("one", "two")]]
+    assert sorted(bool(r.get("ok")) for r in results) == [False, True], results

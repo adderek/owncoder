@@ -4,7 +4,7 @@ import re
 
 from agent.tools import register
 from agent.tools.rules import get_rules
-from .paths import _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
+from .paths import one_edit_at_a_time, _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
 
 
 def _find_matches_fuzzy(haystack: str, needle: str) -> list[tuple[int, int]]:
@@ -27,6 +27,7 @@ def _context_for(text: str, start: int, end: int, ctx_lines: int = 3) -> dict:
     return {"line": start_line, "before": snippet_before, "match": "\n".join(matched), "after": snippet_after}
 
 
+@one_edit_at_a_time
 def replace_text(path: str, search_block: str, replace_block: str, match_index: int | None = None) -> dict:
     fpath = _resolve(path)
 
@@ -109,6 +110,7 @@ def replace_text(path: str, search_block: str, replace_block: str, match_index: 
         },
     },
 )
+@one_edit_at_a_time
 def replace_symbol(path: str, symbol: str, new_source: str) -> dict:
     import ast
     import textwrap

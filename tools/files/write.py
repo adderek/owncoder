@@ -3,7 +3,7 @@ from __future__ import annotations
 from agent.core import revisions
 from agent.tools import register
 from agent.tools.rules import get_rules
-from .paths import _gated, _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
+from .paths import one_edit_at_a_time, _gated, _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
 
 
 @register(
@@ -21,6 +21,7 @@ from .paths import _gated, _resolve, _rel_path, _working_dir, _undo_stack, _log_
         },
     },
 )
+@one_edit_at_a_time
 def write_file(path: str, content: str, expect_rev: str | None = None,
                _confirmed: bool = False) -> dict:
     import difflib
