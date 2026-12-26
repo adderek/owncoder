@@ -80,7 +80,6 @@ def _apply_env_overrides(config: Config) -> None:
         "AGENT_ASM_DESCRIBER_CTX_TOKENS": ("asm", "describer_ctx_tokens"),
         "AGENT_ASM_GROUP_SIZE": ("asm", "group_size"),
         "AGENT_ASM_MAX_LEVELS": ("asm", "max_levels"),
-        "AGENT_ASM_BATCH_SIZE": ("asm", "batch_size"),
         "AGENT_ASM_REA_SERVER": ("asm", "rea_server"),
         "AGENT_COMPILE_PROMPTS": ("compile_prompts", "enabled"),
         "AGENT_COMPILE_PROMPTS_AUTO_RECOMPILE": ("compile_prompts", "auto_recompile"),
@@ -117,7 +116,6 @@ def _apply_env_overrides(config: Config) -> None:
         "AGENT_SECURITY_RSS_MB": ("security", "rss_mb"),
         "AGENT_SECURITY_FOLLOW_SYMLINKS": ("security", "follow_symlinks"),
         "AGENT_PLANNING_ENABLED": ("planning", "enabled"),
-        "AGENT_PLANNING_AUTO_COMMIT": ("planning", "auto_commit_on_step_complete"),
         "AGENT_PLANNING_INCREMENTS_ENABLED": ("planning", "increments_enabled"),
         "AGENT_PLANNING_MAX_STEP_RETRIES": ("planning", "max_step_retries"),
         "AGENT_RECOVERY_PROMPT_MODE": ("recovery", "prompt_mode"),
@@ -215,6 +213,15 @@ def _load_file(path: Path) -> dict:
         return tomllib.load(f)
 
 
+#: Keys that were accepted but never read, removed 2026-12-26. Named apart from
+#: typos: "check spelling" would send the user looking for a mistake.
+_REMOVED_KEYS = {
+    "ui.syntax_highlight", "ui.theme.border", "planning.max_steps",
+    "planning.auto_commit_on_step_complete", "recovery.keep_resolved_days",
+    "token_watch.drift_min_samples", "asm_analysis.batch_size",
+}
+
+
 def _merge_obj(obj: object, data: dict, path: str = "") -> None:
     """Recursively apply *data* dict onto a dataclass *obj*.
 
@@ -224,6 +231,9 @@ def _merge_obj(obj: object, data: dict, path: str = "") -> None:
     """
     for key, val in data.items():
         full_key = f"{path}{key}" if path else key
+        if full_key in _REMOVED_KEYS:
+            _config_problem(f"key {full_key!r} was removed, it never had any effect — delete it")
+            continue
         if not hasattr(obj, key):
             _config_problem(f"unknown key {full_key!r} — check spelling; the key is ignored")
             continue

@@ -87,10 +87,10 @@ the embeddings model, re-embed the existing index with `agent index --reembed`.
 | `[agent]` | Runtime behaviour | `mode` (`ultrasecure` default, or `fast`), `model_mode` (`any`, `local-only`, `lan-only`, `free-cloud`, `free-hybrid`, `paid-cloud`), `max_iterations`, `compaction_threshold`, `think_level` |
 | `[rag]` | Index and retrieval | `db_path`, `top_k`, `hybrid`, `chunk_max_tokens`, `index_text_files` |
 | `[tools]` | Tool limits | `allow_shell`, `shell_timeout`, `agent_dir` (default `.agent`), `search_parents` |
-| `[ui]` | Interface | `mode` (`textual`, `simple`, `http`), `syntax_highlight`, `show_token_count`, `allowed_hosts` |
+| `[ui]` | Interface | `mode` (`textual`, `simple`, `http`), `show_token_count`, `allowed_hosts` |
 | `[loop_guard]` | Stops repeated identical tool calls | `enabled`, `window`, `repeat_threshold` |
-| `[web_search]` | Web search and fetch, off by default | `enabled`, `backend`, `searxng_url`, `execution_mode` (`sandboxed` or `direct`) |
-| `[planning]` | Multi-step plans | `enabled`, `auto_commit_on_step_complete`, `max_steps` |
+| `[web_search]` | Web search and fetch, off by default | `enabled`, `backend`, `searxng_url`, `execution_mode` (`sandboxed` or `direct`), `max_result_chars` |
+| `[planning]` | Multi-step plans | `enabled`, `increments_enabled`, `max_step_retries` |
 | `[parallel]` | Parallel worker subagents, off by default | `enabled`, `workers`, `global_max_concurrent`, `worker_tools` |
 | `[security]` | Sandbox and limits | `sandbox_backend` (`auto`, `bwrap`, `firejail`, `none`), `require_sandbox`, `network`, `cpu_seconds`, `wall_seconds`, `rss_mb` |
 | `[permissions]` | Allow, ask or deny rules per tool call | `default`, `builtin_rules`, `[[permissions.rules]]` with `tool`, `match`, `verdict`, `reason` |

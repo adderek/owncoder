@@ -39,7 +39,7 @@ When a tool call needs your permission, the agent stops and asks; you answer in 
 
 ![TUI permission prompt](img/shots/tui-ask.svg)
 
-Relevant `[ui]` keys: `syntax_highlight`, `show_token_count`, `chat_wrap` (`wrap`, `nowrap`, `last used`), `round_summary`.
+Relevant `[ui]` keys: `show_token_count`, `chat_wrap` (`wrap`, `nowrap`, `last used`), `round_summary`.
 
 ## Text flow (`simple`)
 

@@ -823,7 +823,8 @@ def web_fetch(url: str) -> dict:
     content_type = http_result.get("headers", {}).get("content-type", "")
 
     # Layer 3: Content processing
-    proc = content_processor.process(raw_body, content_type=content_type)
+    proc = content_processor.process(raw_body, content_type=content_type,
+                                     max_chars=_config.web_search.max_result_chars)
 
     if proc.get("binary_rejected"):
         return {

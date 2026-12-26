@@ -334,7 +334,6 @@ edit_view                   = "whole"
 
 [ui]
 mode             = "textual"      # "textual" | "simple" | "http"
-syntax_highlight = true
 show_token_count = true
 q_summaries      = true           # one-line Q/A summaries (uses summarizer model)
 chat_wrap        = "last used"    # "wrap" | "nowrap" | "last used"
@@ -364,7 +363,6 @@ chat_bg        = "#111111"
 chat_bg_focus  = "#191919"
 input_bg       = "#111111"
 input_bg_focus = "#191919"
-border         = "#2E7D32"
 active         = "#E8801A"
 scrollbar_bg   = "#1C1C1C"
 scrollbar_thumb = "#3A3A3A"
@@ -432,7 +430,6 @@ describer_model       = ""       # empty = inherit default model
 describer_ctx_tokens  = 8192
 group_size            = 8
 max_levels            = 6
-batch_size            = 4
 
 # ── Compiled prompts ──────────────────────────────────────────────────────────
 
@@ -493,21 +490,19 @@ max_fetch_calls_per_turn    = 5
 execution_mode              = "sandboxed"  # "sandboxed" (HTTP under bwrap/firejail) | "direct"
 timeout_connect_s           = 10
 timeout_total_s             = 30
+max_result_chars            = 32768    # text kept of one fetched page
 user_agent                  = "owncoder-agent/1.0"
 
 # ── Planning ──────────────────────────────────────────────────────────────────
 
 [planning]
 enabled                      = true
-auto_commit_on_step_complete = false
-max_steps                    = 50
 
 # ── Recovery ──────────────────────────────────────────────────────────────────
 
 [recovery]
 enabled            = true
 prompt_mode        = "ask"   # "ask" | "auto_recover" | "auto_skip"
-keep_resolved_days = 14
 
 # ── Security / sandbox ────────────────────────────────────────────────────────
 

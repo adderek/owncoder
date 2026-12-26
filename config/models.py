@@ -156,7 +156,6 @@ class AsmAnalysisConfig:
     describer_ctx_tokens: int = 8192
     group_size: int = 8
     max_levels: int = 6
-    batch_size: int = 4
     rea_server: str = "rea"            # MCP server name analyze_binary reads facts from
 
 
@@ -252,7 +251,7 @@ class ThemeConfig:
 
         [ui.theme]
         active     = "#00BFFF"   # sky-blue accent instead of orange
-        border     = "#1A3A5C"   # navy border instead of green
+        chat_bg    = "#0A1420"   # navy chat area instead of near-black
     """
     # ── Backgrounds ────────────────────────────────────────────────────────
     bg:            str = "#0C0C0C"   # main screen background
@@ -263,8 +262,7 @@ class ThemeConfig:
     input_bg:      str = "#111111"   # input box unfocused background
     input_bg_focus: str = "#191919"  # input box focused background
 
-    # ── Borders (kept for theming; no longer drawn as widget frames) ────────
-    border: str = "#2E7D32"   # reserved / future use
+    # ── Accent ─────────────────────────────────────────────────────────────
     active: str = "#E8801A"   # active / emphasized element color (orange)
 
     # ── Scrollbars ─────────────────────────────────────────────────────────
@@ -329,7 +327,6 @@ class UIConfig:
     http_sidecar: bool = False  # run a companion browser view alongside textual/simple mode (see ui/http_sidecar.py)
     allowed_hosts: list = field(default_factory=list)  # extra Origin/Host names accepted by the HTTP UI beyond loopback (e.g. ["192.168.31.42"] for LAN access); also settable via --allow-host
     q_summaries: bool = False
-    syntax_highlight: bool = True
     show_token_count: bool = True
     chat_wrap: str = "last used"  # 'wrap', 'nowrap', or 'last used'
     round_summary: bool = True  # show gray Q/A summary line after each turn
@@ -804,8 +801,6 @@ class PlanningConfig:
     """Plan-driven execution cycle."""
     enabled: bool = True
     full_instructions: bool = False     # True = inject full planning guide; False = stub only (saves ~400 tokens)
-    auto_commit_on_step_complete: bool = False
-    max_steps: int = 50
     increments_enabled: bool = False
     max_step_retries: int = 3
     squash_snap_on_success: bool = False
@@ -816,7 +811,6 @@ class RecoveryConfig:
     """Crash-recovery behaviour."""
     prompt_mode: str = "ask"
     enabled: bool = True
-    keep_resolved_days: int = 14
 
 
 @dataclass
@@ -978,7 +972,6 @@ class ModelEntry:
     dimensions: int = 0          # embeddings only
     query_instruct: str = ""     # embeddings only; see EmbeddingsConfig.query_instruct
     tags: list = field(default_factory=list)
-    extra: dict = field(default_factory=dict)
     # Decision-maker scoring fields
     params_b: float = 0.0        # model size in billions of parameters (0 = unknown)
     thinking: bool = False       # supports extended thinking / chain-of-thought
@@ -1061,7 +1054,7 @@ class WebSearchConfig:
     timeout_total_s: int = 30
     user_agent: str = "owncoder-agent/1.0"
     max_response_bytes: int = 1_048_576   # 1 MB
-    max_result_chars: int = 32_768        # 32 KB per result
+    max_result_chars: int = 32_768        # text kept of one fetched page
     # When True: web_search/web_fetch stripped from main agent; only available in
     # internet worker subagents (spawn_agents with worker_tools="internet").
     require_worker: bool = False
@@ -1719,7 +1712,6 @@ class TokenWatchConfig:
     tail_share: float = 0.05
     no_probs_share: float = 0.2
     drift_ratio: float = 1.8
-    drift_min_samples: int = 3
     min_tokens: int = 40         # share/ppl scenarios ignore shorter calls
     session_drift: str = "mark"  # off|mark — this session vs other sessions
     # Lower than drift_ratio: one call 1.8× off is noise-proof, a whole window
