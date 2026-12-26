@@ -149,11 +149,28 @@ async def test_chat_keeps_what_the_stopped_turn_had_done(agent_in, monkeypatch):
 
 
 class TestRunTurnPublishesItsProgress:
-    def test_the_sink_holds_the_round_while_it_runs(self):
+    async def test_the_sink_holds_the_round_while_it_runs(self, monkeypatch):
         """core/turn.py hands its work to the caller at the points where an
         interruption is likely; without that the salvage has nothing to keep."""
-        import inspect
-        from agent.core.turn import run_turn
-        assert "partial_sink" in inspect.signature(run_turn).parameters
-        src = inspect.getsource(run_turn)
-        assert src.count("_checkpoint_partial()") >= 3   # definition + 2 calls
+        from types import SimpleNamespace as NS
+
+        import agent.core.turn as turn
+        from agent.config import Config
+
+        call = NS(id="c1", function=NS(name="list_files", arguments="{}"))
+        answers = [NS(content=None, tool_calls=[call]), NS(content="done", tool_calls=None)]
+        sink, seen = [], []
+
+        async def create(**kw):
+            seen.append([m["role"] for m in sink])
+            return NS(choices=[NS(message=answers.pop(0), finish_reason="stop")], usage=None)
+
+        async def execute(tc, config=None):
+            return "{}"
+
+        monkeypatch.setattr(turn, "execute_tool", execute)
+        cfg = Config()
+        cfg.llm.narration_fallback = False
+        await turn.run_turn([{"role": "user", "content": "go"}], cfg,
+                            NS(chat=NS(completions=NS(create=create))), partial_sink=sink)
+        assert seen == [["user"], ["user", "assistant", "tool"]]

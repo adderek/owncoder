@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace as NS
 
 from agent.config import Config
 from agent.core.prompts import apply_prompt_hints
@@ -41,15 +42,28 @@ class TestPromptHints:
         apply_prompt_hints(msgs, cfg)
         assert msgs[0]["content"] == "base"
 
-    def test_both_send_paths_use_the_shared_helper(self):
+    async def test_both_send_paths_use_the_shared_helper(self, monkeypatch):
         # The bug was one path applying a hint the other did not. Pin that both
         # go through the single entry point rather than their own chains.
         assert "apply_prompt_hints" in inspect.getsource(streaming._stream_response)
-        assert "apply_prompt_hints" in inspect.getsource(turn.run_turn)
+        sent = []
+
+        async def create(**kw):
+            sent.append(kw["messages"])
+            return NS(choices=[NS(message=NS(content="ok", tool_calls=None),
+                                  finish_reason="stop")], usage=None)
+
+        monkeypatch.setattr(turn, "apply_prompt_hints",
+                            lambda msgs, cfg: [{"role": "system", "content": "HINT"}, *msgs])
+        cfg = Config()
+        cfg.llm.narration_fallback = False
+        await turn.run_turn([{"role": "user", "content": "hi"}], cfg,
+                            NS(chat=NS(completions=NS(create=create))))
+        assert "HINT" in str(sent[0][0])
 
     def test_no_path_calls_the_individual_injectors_directly(self):
         for source in (inspect.getsource(streaming._stream_response),
-                       inspect.getsource(turn.run_turn)):
+                       inspect.getsource(turn)):
             assert "_inject_aei_hint(" not in source
             assert "_inject_think_hint(" not in source
 

@@ -36,19 +36,43 @@ class TestCallbackPlumbing:
         sig = inspect.signature(turn.run_turn)
         assert sig.parameters["on_tool_record"].default is None
 
-    def test_a_failing_callback_cannot_break_a_turn(self):
-        src = inspect.getsource(__import__("agent.core.turn", fromlist=["x"]))
-        i = src.index("if on_tool_record is not None:")
-        assert "except Exception:" in src[i:i + 700]
-
-    def test_the_record_matches_what_the_side_log_keeps(self):
+    async def test_the_record_is_the_side_log_row_and_a_failing_callback_is_harmless(
+            self, monkeypatch, tmp_path):
         """One shape, so a reader of either sees the same fields."""
-        src = inspect.getsource(__import__("agent.core.turn", fromlist=["x"]))
-        i = src.index("if on_tool_record is not None:")
-        block = src[i:i + 700]
-        for key in ("turn", "tool_call_id", "tool", "arguments", "result",
-                    "ok", "duration_ms"):
-            assert '"%s"' % key in block, key
+        import json
+        from types import SimpleNamespace as NS
+
+        import agent.core.turn as turn
+        from agent.config import Config
+        from agent.memory.side_log import SideLogWriter
+
+        call = NS(id="c1", function=NS(name="list_files", arguments='{"path": "."}'))
+        answers = [NS(content=None, tool_calls=[call]), NS(content="done", tool_calls=None)]
+
+        async def create(**kw):
+            return NS(choices=[NS(message=answers.pop(0), finish_reason="stop")], usage=None)
+
+        async def execute(tc, config=None):
+            return '{"files": []}'
+
+        records = []
+
+        def on_tool_record(rec):
+            records.append(rec)
+            raise RuntimeError("broken UI")
+
+        monkeypatch.setattr(turn, "execute_tool", execute)
+        cfg = Config()
+        cfg.llm.narration_fallback = False
+        reply, _ = await turn.run_turn(
+            [{"role": "user", "content": "go"}], cfg,
+            NS(chat=NS(completions=NS(create=create))),
+            on_tool_record=on_tool_record, side_log=SideLogWriter(tmp_path), turn_index=3)
+        assert reply == "done"
+        row = json.loads((tmp_path / "tool_calls.jsonl").read_text().splitlines()[0])
+        assert len(records) == 1 and records[0].items() <= row.items()
+        assert {"turn", "tool_call_id", "tool", "arguments", "result", "ok",
+                "duration_ms"} <= set(records[0])
 
 
 class TestParallelMode:
