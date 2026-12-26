@@ -169,11 +169,6 @@ def edit_file(
             if isinstance(ch, dict):
                 ch.setdefault("expect_rev", expect_rev)
 
-    # Apply top-level range_hint into chunks that lack one.
-    # (path and replacement are now explicit params, handled by the flat-args path above)
-    # range_hint is left for a future signature expansion.
-    top_range_hint = None  # placeholder for future kwargs.pop("range_hint", None)
-
     attempted_paths = list(
         set(ch.get("path") for ch in chunks if isinstance(ch, dict) and "path" in ch)
     )

@@ -107,9 +107,9 @@ def _friendly_error(exc: Exception) -> str:
         from openai import APIConnectionError, APITimeoutError, AuthenticationError, RateLimitError
         if isinstance(exc, APIConnectionError):
             return (
-                f"\nError: cannot reach LLM endpoint.\n"
-                f"  Check that your model server is running and the endpoint URL is correct.\n"
-                f"  (Configure via agent.toml or AGENT_LLM_BASE_URL)"
+                "\nError: cannot reach LLM endpoint.\n"
+                "  Check that your model server is running and the endpoint URL is correct.\n"
+                "  (Configure via agent.toml or AGENT_LLM_BASE_URL)"
             )
         if isinstance(exc, APITimeoutError):
             return "\nError: LLM request timed out. Server may be overloaded."

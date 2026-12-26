@@ -86,7 +86,7 @@ class SmartCompactor:
             term_list = ", ".join(sorted(set(terms)))
             summary = f"Summary of segment containing: {term_list}"
         else:
-            summary = f"Summary of segment with no specific entities."
+            summary = "Summary of segment with no specific entities."
 
         similarity = self._calculate_semantic_similarity(segment_text, summary)
         if similarity < self.similarity_threshold:

@@ -42,6 +42,8 @@ from agent.security.airgap import is_local_url
 _NOTES_MIN_SIMILARITY = 0.5
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from agent.config import Config
 
 logger = logging.getLogger(__name__)

@@ -16,6 +16,14 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: pipx run 'ruff>=0.17,<0.18' check .
+
   test:
     name: test (${{ matrix.python }})
     runs-on: ubuntu-latest

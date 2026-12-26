@@ -38,7 +38,7 @@ _SYSTEM = (
     "Summarize the INTENT of this code change in one short phrase. "
     "You are given only a diffstat (file names, +/- counts, status) — "
     "describe what the change accomplishes at a conceptual level. "
-    f"≤15 words. No labels, no trailing punctuation."
+    "≤15 words. No labels, no trailing punctuation."
 )
 
 

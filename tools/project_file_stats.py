@@ -209,14 +209,12 @@ def project_file_stats(
 
     commit_count: dict[str, int] = {}
     commit_timestamps: dict[str, list[int]] = defaultdict(list)
-    current_commit = ""
     current_ts = 0
     in_commit_block = False
 
     for line in out.splitlines():
         line_stripped = line.strip()
         if line_stripped.startswith("COMMIT:"):
-            current_commit = line_stripped[7:]
             current_ts = 0
             in_commit_block = False
             continue
@@ -242,7 +240,7 @@ def project_file_stats(
 
     # ── Step 2: get per-file diff stat for churn ──────────────────────
     diff_out, rc2 = _run_git(
-        "log", f"-{commits}", "--format=", "--numstat", f"--diff-filter=AM",
+        "log", f"-{commits}", "--format=", "--numstat", "--diff-filter=AM",
         cwd=wd,
     )
     diff_churn: dict[str, int] = {}

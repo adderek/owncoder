@@ -615,8 +615,8 @@ def cmd_index_daemon_start(args, config):
     pid_file.write_text(str(proc.pid))
     console.print(f"[green]Index daemon started[/green] (pid {proc.pid})")
     console.print(f"  Log:  {log_file}")
-    console.print(f"  Stop: agent index --stop")
-    console.print(f"  [dim]Note: only one writer should index at a time.[/dim]")
+    console.print("  Stop: agent index --stop")
+    console.print("  [dim]Note: only one writer should index at a time.[/dim]")
 
 
 def cmd_index_daemon_stop(args, config):

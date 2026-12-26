@@ -47,6 +47,7 @@ dev = [
     "pyserial>=3.5",
     "pytest-asyncio>=0.23",
     "pytest-watch>=4.2",
+    "ruff>=0.17,<0.18",       # pinned to a minor: a new rule set is a decision
     # vault/notify/credpool tests; Argon2id needs >=44.
     "cryptography>=44",
 ]
@@ -146,3 +147,17 @@ include-package-data = false
     "agent.toml.example",
     "data/*.json",
 ]
+
+[tool.ruff]
+extend-exclude = ["evals/fixtures"]
+
+[tool.ruff.lint]
+# Mistakes only (undefined names, dead assignments, shadowed definitions,
+# syntax); no style rules.
+select = ["E9", "F", "B006", "PLE1"]
+# Unused imports: many are re-exports or register tools by being imported.
+ignore = ["F401"]
+
+[tool.ruff.lint.per-file-ignores]
+# Fixtures are imported by name and then "redefined" as arguments.
+"tests/**" = ["F811", "F841", "B006"]

@@ -97,7 +97,7 @@ def compact_plan_sync(
     if len(done_steps) < min_completed:
         return False, f"Only {len(done_steps)} completed steps — threshold {min_completed} not reached."
 
-    lines = [f"Completed steps (compacted):"]
+    lines = ["Completed steps (compacted):"]
     for s in done_steps:
         line = f"  [{s.id}] {s.description}"
         if s.notes:

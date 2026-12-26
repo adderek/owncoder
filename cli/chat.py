@@ -469,6 +469,11 @@ def cmd_chat(args, config):
     except Exception:
         logger.debug("hook trust warning failed", exc_info=True)
 
+    from agent.tools import import_failures
+    for _mod, _why in import_failures().items():
+        console.print(f"Tool module {_mod} not loaded: {_why}", style="yellow",
+                      markup=False, highlight=False)
+
     # Optional action classifier: say once when it is not there; the user
     # accepts running without it via /classify accept.
     try:

@@ -1,4 +1,4 @@
-from .core import Rules, load_rules, get_rules, set_rules, _rules
+from .core import Rules, load_rules, get_rules, set_rules
 
 from .models import (
     EditConfig,

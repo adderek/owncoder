@@ -201,9 +201,9 @@ def _distinct_files(result: dict) -> int:
 def _is_empty(result: dict) -> bool:
     if result.get("count") == 0:
         return True
-    for field in ("results", "matches", "hits", "nodes"):
-        if field in result:
-            return not result[field]
+    for key in ("results", "matches", "hits", "nodes"):
+        if key in result:
+            return not result[key]
     return False
 
 

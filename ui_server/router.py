@@ -284,7 +284,7 @@ class _RouterHandler(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as exc:
             err = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
             self._json({"error": err}, exc.code or 502)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError):
             self._json({"error": f"project unreachable: {rec.label}"}, 502)
 
     def do_POST(self):

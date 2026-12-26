@@ -281,7 +281,6 @@ class Rules:
             "sftp",
             "ftp",
         ]
-        cmd_lower = cmd.lower().strip()
         # Check each segment
         for seg in _split_command_segments(cmd):
             seg_parts = seg.strip().split()

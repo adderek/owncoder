@@ -130,7 +130,7 @@ def _pick_credential(provider: Provider, base_url: str) -> tuple[str, str]:
               f"not the key.")
         return f"env:{env_var}", from_env
 
-    print(f"\nAPI key. Leave empty if the endpoint needs none.")
+    print("\nAPI key. Leave empty if the endpoint needs none.")
     print(f"  Export it as ${env_var} to keep it out of the config file, "
           f"then re-run `agent setup`.")
     key = _ask("API key")

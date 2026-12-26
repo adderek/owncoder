@@ -165,6 +165,7 @@ cd agent
 uv venv .venv
 uv pip install -e ".[dev]"
 .venv/bin/pytest            # skips e2e; add -m e2e to run those
+.venv/bin/ruff check .      # mistakes only, no style rules; CI runs it too
 website/build               # build the docs site (needs uv); --serve to preview
 ```
 

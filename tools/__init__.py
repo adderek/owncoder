@@ -7,6 +7,8 @@ from typing import Any, Callable
 _registry: dict[str, Callable] = {}
 _schemas: list[dict] = []
 _tools_loaded: bool = False
+# module -> why it could not be imported, for the startup lines and /tools
+_import_failures: dict[str, str] = {}
 
 
 def register(name: str, schema: dict):
@@ -21,6 +23,10 @@ def register(name: str, schema: dict):
 
 def get_tool(name: str) -> Callable | None:
     return _registry.get(name)
+
+
+def import_failures() -> dict[str, str]:
+    return dict(_import_failures)
 
 
 def tools_loaded() -> bool:
@@ -60,11 +66,15 @@ def load_all_tools(config=None, store=None, embedder=None, asm_store=None, data_
         if _modname not in sys.modules:
             try:
                 _il.import_module(_modname)
-            except Exception:
+            except Exception as exc:
                 import logging as _log
-                _log.getLogger(__name__).debug(
-                    "auto-discover: failed to import %s", _modname, exc_info=True
+                _import_failures[_modname] = f"{type(exc).__name__}: {exc}"
+                _log.getLogger(__name__).warning(
+                    "tool module %s not loaded, its tools are missing: %s", _modname, exc,
+                    exc_info=True,
                 )
+            else:
+                _import_failures.pop(_modname, None)
 
     # Wrap raw objects in DataProvider when caller hasn't provided one.
     if data_provider is None:

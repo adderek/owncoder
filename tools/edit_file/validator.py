@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import re
 import logging
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -251,10 +250,8 @@ def _validate_chunk(
         mode = "exact"
 
     spans = _find_exact(original, anchor, lo, hi)
-    match_mode = "exact"
     if not spans and mode == "loose":
         spans = _find_loose_v2(original, anchor, lo, hi)
-        match_mode = "loose"
 
     auto_unescaped = False
     if not spans and _looks_double_escaped(anchor):
@@ -274,7 +271,6 @@ def _validate_chunk(
             anchor_lines = _count_lines(anchor)
             repl_lines = _count_lines(replacement)
             spans = unescaped_spans
-            match_mode = "exact"
             auto_unescaped = True
 
     if not spans:
