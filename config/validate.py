@@ -109,6 +109,11 @@ def validate_config(config: "Config") -> list[str]:
             opts = " | ".join(sorted(t for t in _MODEL_TIERS if t))
             issues.append(f"models.{name}.tier = {tier!r} is not supported (allowed: {opts})")
 
+    entries = getattr(config, "model_entries", {})
+    for role, name in getattr(config, "model_roles", {}).items():
+        if name and name not in entries:
+            issues.append(f"models.{role} = {name!r} names no entry in [models]")
+
     for suite in getattr(config.tests, "suites", []) or []:
         parser = getattr(suite, "parser", "auto") if not isinstance(suite, dict) else suite.get("parser", "auto")
         if isinstance(parser, str) and parser not in {"auto", "pytest", "go", "cargo", "none"}:
@@ -121,18 +126,23 @@ def validate_config(config: "Config") -> list[str]:
     return issues
 
 
-def report_issues(issues: list[str]) -> None:
-    """Print validation problems to stderr and the log; exit if strict mode."""
-    if not issues:
+def report_issues(issues: list[str], already_reported: int = 0) -> None:
+    """Print validation problems to stderr and the log; exit if strict mode.
+
+    *already_reported*: problems the loader printed itself; they count for
+    strict mode too.
+    """
+    if not issues and not already_reported:
         return
     import sys
-    lines = ["Config validation errors:"] + [f"  - {msg}" for msg in issues]
-    # stderr is the user-facing channel (logging isn't configured yet during
-    # config load); the log lines are INFO so a stderr log handler at WARNING
-    # doesn't print the same message twice.
-    print("\n".join(lines), file=sys.stderr, flush=True)
+    if issues:
+        lines = ["Config validation errors:"] + [f"  - {msg}" for msg in issues]
+        # stderr is the user-facing channel (logging isn't configured yet during
+        # config load); the log lines are INFO so a stderr log handler at WARNING
+        # doesn't print the same message twice.
+        print("\n".join(lines), file=sys.stderr, flush=True)
     for msg in issues:
         logger.info("config: %s", msg)
-    if os.environ.get("AGENT_CONFIG_STRICT", "").lower() in ("1", "true", "yes"):
+    if os.environ.get("AGENT_CONFIG_STRICT", "").lower() in ("1", "true", "yes", "on"):
         print("AGENT_CONFIG_STRICT is set — aborting on config errors.", file=sys.stderr)
         sys.exit(1)

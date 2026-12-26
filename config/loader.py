@@ -13,6 +13,29 @@ from .models import Config, KbConfig, AEIConfig, ModelEntry, NotifyChannelConfig
 logger = logging.getLogger(__name__)
 
 
+_BOOL_WORDS = {"1": True, "true": True, "yes": True, "on": True,
+               "0": False, "false": False, "no": False, "off": False}
+
+
+def _env_bool(val: str) -> bool:
+    return _BOOL_WORDS[val.strip().lower()]
+
+
+def _env_value(key: str, val: str, kind, current):
+    """*val* converted by *kind*, or *current* with a report when it cannot be.
+
+    An unknown word used to mean "false", so REQUIRE_SANDBOX=enabled turned the
+    sandbox requirement off.
+    """
+    try:
+        return kind(val)
+    except (KeyError, ValueError):
+        want = "on or off" if kind is _env_bool else "a number"
+        _config_problem(f"${key} must be {want}, got {val!r} — the variable is ignored, "
+                        f"the value stays {current!r}")
+        return current
+
+
 def _apply_env_overrides(config: Config) -> None:
     env_map = {
         "AGENT_LLM_BASE_URL": ("llm", "base_url"),
@@ -126,25 +149,25 @@ def _apply_env_overrides(config: Config) -> None:
             continue
         section_obj = getattr(config, section)
         current = getattr(section_obj, attr)
-        if isinstance(current, bool):
-            setattr(section_obj, attr, val.lower() in ("1", "true", "yes"))
-        elif isinstance(current, int):
-            setattr(section_obj, attr, int(val))
-        elif isinstance(current, float):
-            setattr(section_obj, attr, float(val))
-        else:
-            setattr(section_obj, attr, val)
+        if isinstance(current, (bool, int, float)):
+            if not val.strip():
+                continue    # exported but empty = not set
+            kind = _env_bool if isinstance(current, bool) else type(current)
+            val = _env_value(env_key, val, kind, current)
+        setattr(section_obj, attr, val)
 
     # AGENT_LLM_SEED: manual because seed is int | None (None = unset)
     seed_val = os.environ.get("AGENT_LLM_SEED")
     if seed_val is not None and seed_val.strip():
-        config.llm.seed = int(seed_val)
+        config.llm.seed = _env_value("AGENT_LLM_SEED", seed_val, int, config.llm.seed)
 
     # AGENT_LLM_MAX_ITERATIONS: int | None (0/none/null = unlimited)
     max_iter_val = os.environ.get("AGENT_LLM_MAX_ITERATIONS")
     if max_iter_val is not None:
         v = max_iter_val.strip().lower()
-        config.agent.max_iterations = None if v in ("", "0", "none", "null", "unlimited") else int(v)
+        config.agent.max_iterations = (
+            None if v in ("", "0", "none", "null", "unlimited")
+            else _env_value("AGENT_LLM_MAX_ITERATIONS", v, int, config.agent.max_iterations))
 
     # Role overrides: AGENT_MODEL_ROLE_<ROLE> = model-entry-name
     for role in ("default", "summarizer", "embeddings", "background"):
@@ -205,6 +228,8 @@ def _merge_obj(obj: object, data: dict, path: str = "") -> None:
             _config_problem(f"unknown key {full_key!r} — check spelling; the key is ignored")
             continue
         attr = getattr(obj, key)
+        if val is None and (hasattr(attr, "__dataclass_fields__") or isinstance(attr, (list, dict))):
+            continue    # YAML key whose content is all commented out
         if isinstance(val, dict) and hasattr(attr, "__dataclass_fields__"):
             _merge_obj(attr, val, path=f"{path}{key}.")
         elif isinstance(val, dict) and isinstance(attr, dict):
@@ -236,20 +261,30 @@ def _type_compatible(current: object, val: object) -> bool:
     return isinstance(val, type(current))
 
 
+#: Problems reported by the load in progress; load_config clears it. A layer's
+#: models are merged more than once, and one typo is worth one line.
+_problems: list[str] = []
+
+
 def _config_problem(msg: str) -> None:
-    """Report a structural config problem loudly.
+    """Report a structural config problem loudly, once per load.
 
     stderr is the user-facing channel (logging isn't configured yet during
     config load); the log line is INFO so a stderr log handler at WARNING
     doesn't print the same message twice.
     """
+    if msg in _problems:
+        return
+    _problems.append(msg)
     import sys
     print(f"Config error: {msg}", file=sys.stderr, flush=True)
     logger.info("config: %s", msg)
 
 
-def _merge(config: Config, data: dict) -> None:
-    for section_name, obj in (
+def _sections(config: Config) -> dict[str, object]:
+    """Config-file section name -> the object it fills. [models] and
+    [permissions] have merge functions of their own."""
+    return dict((
         ("agent", config.agent),
         ("rag", config.rag),
         ("tools", config.tools),
@@ -294,24 +329,33 @@ def _merge(config: Config, data: dict) -> None:
         ("vision", config.vision),
         ("token_stats", config.token_stats),
         ("token_watch", config.token_watch),
-    ):
-        section_data = data.get(section_name, {})
-        _merge_obj(obj, section_data, path=f"{section_name}.")
+        ("checkpoints", config.checkpoints),
+        # A project layer may name checkers, as it may name [verify] command:
+        # both run in the sandbox.
+        ("diagnostics", config.diagnostics),
+    ))
 
 
-# Top-level table names accepted in a config file: every section _merge maps
-# plus [models] (handled by _merge_models). [llm]/[embeddings] are NOT config
-# sections — endpoints live in [models.<entry>]; behavior knobs in [agent].
-_KNOWN_SECTIONS = {
-    "agent", "rag", "tools", "ui", "asm_analysis", "logs", "loop_guard",
-    "verify", "diagnostics", "checkpoints", "tests", "confidence_guard", "compile_prompts", "token_limits",
-    "tool_compaction", "security", "planning", "recovery", "parallel",
-    "explore", "web_search", "concurrency", "kb", "aei", "notify", "mcp", "remote",
-    "serial", "usb", "speech", "classify", "auto_tier", "failover", "privacy", "scheduler", "hooks",
-    "housekeeping",
-    "credpool", "permissions", "tool_discovery", "summarization", "output_store",
-    "turn_signals", "ui_server", "models", "vision", "token_stats", "token_watch",
-}
+def _merge(config: Config, data: dict) -> None:
+    for section_name, obj in _sections(config).items():
+        _merge_obj(obj, data.get(section_name, {}), path=f"{section_name}.")
+
+
+# Top-level table names accepted in a config file. [llm]/[embeddings] are NOT
+# config sections — endpoints live in [models.<entry>]; behavior knobs in [agent].
+_KNOWN_SECTIONS = {*_sections(Config()), "models", "permissions"}
+
+
+def _drop_malformed_sections(data: dict) -> None:
+    """Remove sections that are not mappings, so nothing below has to expect
+    them. An empty one (YAML with every key commented out) is no mistake."""
+    for name in _KNOWN_SECTIONS & data.keys():
+        section = data[name]
+        if isinstance(section, dict):
+            continue
+        del data[name]
+        if section is not None:
+            _config_problem(f"section [{name}] must hold keys, got {section!r} — it is ignored")
 
 
 def _check_unknown_sections(data: dict) -> None:
@@ -333,9 +377,12 @@ def _coerce_dataclass_list(items: list, cls: type, label: str) -> list:
         if not isinstance(it, dict):
             raise ValueError(f"{label} entries must be mappings, got {type(it).__name__}")
         entry = cls()
+        which = f"{label}[{it.get('name') or it.get('id') or len(coerced)}]"
         for k, v in it.items():
-            if hasattr(entry, k):
-                setattr(entry, k, v)
+            if not hasattr(entry, k):
+                _config_problem(f"unknown key {k!r} in {which} — check spelling; the key is ignored")
+                continue
+            setattr(entry, k, v)
         coerced.append(entry)
     return coerced
 
@@ -626,9 +673,19 @@ def _merge_permissions(config: Config, layers: list[tuple[dict, bool]]) -> None:
                 rule = item
             elif isinstance(item, dict):
                 rule = PermissionRule()
+                unknown = sorted(str(k) for k in item if not hasattr(rule, k))
                 for k, v in item.items():
                     if hasattr(rule, k) and k != "origin":
                         setattr(rule, k, v)
+                if unknown:
+                    # Without its misspelt `match` an allow-rule allows everything.
+                    drop = rule.verdict == ALLOW
+                    _config_problem(
+                        f"[[permissions.rules]] rule for {rule.tool!r}: unknown key "
+                        f"{', '.join(unknown)} — " + ("the rule is ignored" if drop else
+                                                      "the key is ignored"))
+                    if drop:
+                        continue
             else:
                 raise ValueError("permissions.rules entries must be mappings")
             rule.origin = "project" if is_project else "config"
@@ -905,15 +962,36 @@ def _merge_models(config: Config, data: dict) -> None:
                     existing = ModelEntry()
                     config.model_entries[name] = existing
                 for fld, val in entry_data.items():
-                    if hasattr(existing, fld):
-                        # ctx_window "auto" = 0 = ask the server (/models meta, /props,
-                        # router preset --ctx-size). Any other string is a typo.
-                        if fld == "ctx_window" and isinstance(val, str):
-                            if val.strip().lower() != "auto":
-                                raise ValueError(f"Invalid value for model '{name}' ctx_window: "
-                                                 f"{val!r} (use a number, or 0 / \"auto\")")
-                            val = 0
-                        setattr(existing, fld, val)
+                    key = f"models.{name}.{fld}"
+                    if not hasattr(existing, fld):
+                        _config_problem(f"unknown key {key!r} — check spelling; the key is ignored")
+                        continue
+                    # ctx_window "auto" = 0 = ask the server (/models meta, /props,
+                    # router preset --ctx-size). Any other string is a typo.
+                    if fld == "ctx_window" and isinstance(val, str):
+                        if val.strip().lower() != "auto":
+                            raise ValueError(f"Invalid value for model '{name}' ctx_window: "
+                                             f"{val!r} (use a number, or 0 / \"auto\")")
+                        val = 0
+                    current = getattr(existing, fld)
+                    if not _type_compatible(current, val):
+                        _config_problem(f"key {key!r} expects {type(current).__name__}, got "
+                                        f"{type(val).__name__} ({val!r}) — the value is ignored")
+                        continue
+                    setattr(existing, fld, val)
+        elif entry_data is not None:
+            _config_problem(f"models.{name} must be an entry, a role or a list of entries, "
+                            f"got {entry_data!r} — it is ignored")
+
+
+def _clamp_layer_models(earlier: list[tuple[dict, bool]], data: dict) -> list[str]:
+    """_clamp_project_api_keys for project layer *data*, judged against the
+    user's own layers among *earlier*. Startup and `/models reload` share it."""
+    user = Config()
+    for layer, is_project in earlier:
+        if not is_project:
+            _merge_models(user, layer)
+    return _clamp_project_api_keys(user, data)
 
 
 def _resolve_api_key_refs(config: Config) -> None:
@@ -981,7 +1059,8 @@ def _apply_entry_to_llm(config: Config, name: str, entry: "ModelEntry") -> None:
     # because this also runs on a live `/model use` switch: leaving the previous
     # entry's value behind would send images to a text-only model.
     _tagged_vision = "on" if "vision" in [str(t).lower() for t in (entry.tags or [])] else ""
-    config.llm.vision = entry.vision or _tagged_vision or config.agent.vision
+    config.llm.vision = (os.environ.get("AGENT_VISION") or entry.vision or _tagged_vision
+                         or config.agent.vision)
     config.llm.max_output_tokens = entry.max_output_tokens
     config.llm.temperature = entry.temperature
     config.llm.seed = entry.seed
@@ -1133,6 +1212,7 @@ CONFIG_FILENAMES = ("agent.toml", "agent.yaml", "agent.yml")
 
 def load_config(extra_path: Path | list[Path] | None = None) -> Config:
     config = Config()
+    _problems.clear()
 
     # Search order (later files override earlier ones):
     #   1. ~/.config/agent/agent.{toml,yaml,yml}          — user layer (portable)
@@ -1185,6 +1265,7 @@ def load_config(extra_path: Path | list[Path] | None = None) -> Config:
                     file=sys.stderr,
                 )
                 sys.exit(1)
+            _drop_malformed_sections(data)
             _is_project = p in project_paths
             _stamp_hook_origin(data, "project" if _is_project else "user")
             if _is_project:
@@ -1200,12 +1281,7 @@ def load_config(extra_path: Path | list[Path] | None = None) -> Config:
                     str(c.get("url")) for _d, _proj in perm_layers if not _proj
                     for c in ((_d.get("notify") or {}).get("channels") or [])
                     if isinstance(c, dict) and c.get("url")}))
-                # The user layers' entries so far, for the base_url comparison.
-                _user = Config()
-                for _d, _proj in perm_layers:
-                    if not _proj:
-                        _merge_models(_user, _d)
-                security_issues.extend(_clamp_project_api_keys(_user, data))
+                security_issues.extend(_clamp_layer_models(perm_layers, data))
                 _srv, _iss = _clamp_project_mcp(data, p.parent)
                 project_mcp.extend(_srv)
                 security_issues.extend(_iss)
@@ -1246,6 +1322,8 @@ def load_config(extra_path: Path | list[Path] | None = None) -> Config:
     config.llm.think_level = config.agent.think_level
     config.llm.auto_detect_ctx = config.agent.auto_detect_ctx
     config.llm.narration_fallback = config.agent.narration_fallback
+    if os.environ.get("AGENT_VISION"):
+        config.llm.vision = config.agent.vision
     # Ensure registry fallback keys exist (uses now-correct config.llm values)
     _ensure_model_registry_keys(config)
     _coerce_notify_channels(config)
@@ -1260,7 +1338,7 @@ def load_config(extra_path: Path | list[Path] | None = None) -> Config:
     from agent.security.permissions import validate as _validate_permissions
     _validate_permissions(config)   # malformed policy must not start a session
     from .validate import validate_config, report_issues
-    report_issues(security_issues + validate_config(config))
+    report_issues(security_issues + validate_config(config), already_reported=len(_problems))
     return config
 
 

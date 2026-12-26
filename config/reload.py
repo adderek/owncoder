@@ -68,6 +68,7 @@ def reload_models(config: Config, include_project: bool = False) -> tuple[bool, 
     """
     from .loader import (
             _load_file, _merge_models, _apply_entry_to_llm,
+            _clamp_layer_models, _drop_malformed_sections, _problems, _resolve_api_key_refs,
             _ensure_model_registry_keys, _resolve_default_entry,
             apply_embeddings_entry,
         )
@@ -90,22 +91,31 @@ def reload_models(config: Config, include_project: bool = False) -> tuple[bool, 
     # 1. Parse every layer BEFORE touching the live config. A typo in a YAML
     #    file must not take down a running session, so this never exits — it
     #    reports and leaves the old entries in place.
-    parsed: list[dict] = []
-    for path, _ in paths:
+    parsed: list[tuple[dict, bool]] = []
+    _problems.clear()
+    for path, is_project in paths:
         if not path.exists():
             continue  # a layer that was deleted since startup: just drop it
         try:
-            parsed.append(_load_file(path))
+            data = _load_file(path)
+            _drop_malformed_sections(data)
+            parsed.append((data, is_project))
         except Exception as exc:
             return False, f"Config error in {path}:\n  {exc}\nNothing reloaded; models unchanged."
 
     # 2. Build the new model state in a scratch Config. `_merge_models` only
     #    reads the [models] section, so no other section is constructed and no
     #    permission/hook/security code runs.
+    #    Project layers pass the same key clamp as at startup, and `env:` keys
+    #    are looked up: without that a reload sent the text "env:VAR" as the key.
     staged = Config()
+    notes: list[str] = []
     try:
-        for data in parsed:
+        for i, (data, is_project) in enumerate(parsed):
+            if is_project:
+                notes += _clamp_layer_models(parsed[:i], data)
             _merge_models(staged, data)
+        _resolve_api_key_refs(staged)
     except Exception as exc:
         return False, f"Invalid [models] section: {exc}\nNothing reloaded; models unchanged."
 
@@ -121,7 +131,7 @@ def reload_models(config: Config, include_project: bool = False) -> tuple[bool, 
     else:
         # Re-track project entries from the newly parsed project layers
         proj_entries = set()
-        for (_, is_proj), data in zip(paths, parsed):
+        for data, is_proj in parsed:
             if is_proj:
                 models_sec = data.get("models", {})
                 for name, val in models_sec.items():
@@ -163,7 +173,7 @@ def reload_models(config: Config, include_project: bool = False) -> tuple[bool, 
             config.model_roles[role] = val
 
     # 5. Re-bridge the active entry onto config.llm and embeddings onto config.embeddings.
-    notes: list[str] = []
+    notes += _problems
     active_after = _resolve_default_entry(config)
     entry = config.model_entries.get(active_after)
     if entry is not None:
