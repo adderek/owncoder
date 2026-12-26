@@ -220,11 +220,12 @@ def record(name: str, args, result, purpose: str = "") -> Attempt:
     key = action_key(name, args)
     entry = entries.get(key)
     if entry is None:
-        entry = Attempt(tool=name, action=_display_action(name, args))
-        entries[key] = entry
-        if len(entries) > _MAX_ENTRIES:
+        # Make room first: the new entry has the lowest count and would be the victim.
+        if len(entries) >= _MAX_ENTRIES:
             victim = min(entries, key=lambda k: (entries[k].count, entries[k].seq))
             entries.pop(victim, None)
+        entry = Attempt(tool=name, action=_display_action(name, args))
+        entries[key] = entry
     entry.count += 1
     entry.seq = ledger.seq
     if purpose:

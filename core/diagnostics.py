@@ -30,6 +30,8 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .turn_guards import MUTATING_TOOLS
+
 if TYPE_CHECKING:
     from agent.config import Config
 
@@ -152,15 +154,20 @@ async def check_path(raw_path: str, config: "Config") -> list[str]:
     return findings[:max_findings]
 
 
-def _path_from_args(arguments: str) -> str:
+def _edited_paths(name: str, arguments: str) -> list[str]:
+    """Files the call edited; [] for a tool that only looks."""
+    if name not in MUTATING_TOOLS:
+        return []
     try:
         args = json.loads(arguments or "{}")
     except (ValueError, TypeError):
-        return ""
+        return []
     if not isinstance(args, dict):
-        return ""
-    value = args.get("path") or args.get("file_path") or ""
-    return value if isinstance(value, str) else ""
+        return []
+    chunks = args.get("chunks") if isinstance(args.get("chunks"), list) else []
+    raw = [c.get("path") for c in chunks if isinstance(c, dict)]
+    raw.append(args.get("path") or args.get("file_path"))
+    return [p for p in dict.fromkeys(raw) if isinstance(p, str) and p]
 
 
 async def annotate(tool_calls, results: list[str], config: "Config") -> list[str]:
@@ -175,21 +182,21 @@ async def annotate(tool_calls, results: list[str], config: "Config") -> list[str
         return results
 
     parsed: list[dict | None] = []
-    paths: list[str] = []
+    paths: list[list[str]] = []
     for tc, result in zip(tool_calls, results):
         obj = None
-        path = ""
+        edited: list[str] = []
         try:
             candidate = json.loads(result)
             if isinstance(candidate, dict) and not candidate.get("error"):
                 obj = candidate
-                path = _path_from_args(tc.function.arguments)
+                edited = _edited_paths(tc.function.name, tc.function.arguments)
         except (ValueError, TypeError):
             pass
         parsed.append(obj)
-        paths.append(path)
+        paths.append(edited)
 
-    unique = [p for p in dict.fromkeys(paths) if p]
+    unique = list(dict.fromkeys(p for edited in paths for p in edited))
     if not unique:
         return results
     try:
@@ -200,13 +207,14 @@ async def annotate(tool_calls, results: list[str], config: "Config") -> list[str
     by_path = dict(zip(unique, found))
 
     out: list[str] = []
-    for result, obj, path in zip(results, parsed, paths):
-        findings = by_path.get(path) if obj is not None else None
+    for result, obj, edited in zip(results, parsed, paths):
+        bad = [p for p in edited if by_path.get(p)]
+        findings = [f for p in bad for f in by_path[p]]
         if not findings:
             out.append(result)
             continue
         obj["_diagnostics"] = {
-            "path": path,
+            "path": ", ".join(bad),
             "findings": findings,
             "note": "Checker output for the file you just edited. Fix real problems "
                     "now; pre-existing unrelated warnings can be left alone.",

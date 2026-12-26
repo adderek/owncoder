@@ -12,6 +12,7 @@ to reassign. ``agent._client`` is intentionally left alone.
 """
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Optional
 
@@ -97,13 +98,8 @@ def switch_to_entry(config: "Config", entry_name: str):
     target_model = e.model or config.llm.model
     if config.llm.base_url == e.base_url and config.llm.model == target_model:
         return None  # already active
-    config.llm.base_url = e.base_url
-    config.llm.api_key = e.api_key
-    if e.model:
-        config.llm.model = e.model
-    config.llm.ctx_window = e.ctx_window
-    config.llm.max_output_tokens = e.max_output_tokens
-    config.llm.temperature = e.temperature
+    from agent.config.loader import _apply_entry_to_llm
+    _apply_entry_to_llm(config, entry_name, e)
     from agent.core.llm_client import make_llm_client
     return make_llm_client(config, base_url=e.base_url, api_key=e.api_key)
 
@@ -256,53 +252,69 @@ def failover_to_peer(config: "Config", allow_paid: bool = True):
 
 # ── Per-turn privacy routing ──────────────────────────────────────────────────
 
-def _has_secret_text(text: str, config: "Config") -> bool:
+def _redact_value(value, config: "Config"):
+    """*value* with every string in it masked; the same object when nothing was."""
     from agent.security.redaction import redact
-    return bool(text) and redact(text, config) != text
+    if isinstance(value, str):
+        masked = redact(value, config) if value else value
+        return value if masked == value else masked
+    if isinstance(value, dict):
+        out = {k: _redact_value(v, config) for k, v in value.items()}
+        return out if any(out[k] is not value[k] for k in value) else value
+    if isinstance(value, list):
+        items = [_redact_value(v, config) for v in value]
+        return items if any(a is not b for a, b in zip(items, value)) else value
+    return value
+
+
+def _redact_arguments(raw, config: "Config"):
+    """Tool-call arguments, masked inside the JSON so that it stays valid."""
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return _redact_value(raw, config)
+    masked = _redact_value(parsed, config)
+    return raw if masked is parsed else json.dumps(masked, ensure_ascii=False)
+
+
+def _redact_message(m: dict, config: "Config") -> dict:
+    """Masked copy of one message, *m* itself when it holds no secret."""
+    new: dict = {}
+    c = m.get("content")
+    if isinstance(c, str):
+        new["content"] = _redact_value(c, config)
+    elif isinstance(c, list):
+        # Text parts only: an image is base64 and must not be altered.
+        parts = [{**p, "text": _redact_value(p["text"], config)}
+                 if isinstance(p, dict) and isinstance(p.get("text"), str) else p for p in c]
+        new["content"] = c if parts == c else parts
+    for key in ("reasoning_content", "reasoning"):
+        if isinstance(m.get(key), str):
+            new[key] = _redact_value(m[key], config)
+    if isinstance(m.get("tool_calls"), list):
+        calls = []
+        for tc in m["tool_calls"]:
+            fn = tc.get("function") if isinstance(tc, dict) else None
+            if isinstance(fn, dict):
+                args = _redact_arguments(fn.get("arguments"), config)
+                if args is not fn.get("arguments"):
+                    tc = {**tc, "function": {**fn, "arguments": args}}
+            calls.append(tc)
+        new["tool_calls"] = m["tool_calls"] if calls == m["tool_calls"] else calls
+    return {**m, **new} if any(new[k] is not m[k] for k in new) else m
 
 
 def payload_has_secret(config: "Config", api_messages: list[dict]) -> bool:
-    """True if any message content carries a secret/credential shape."""
-    for m in api_messages:
-        c = m.get("content")
-        if isinstance(c, str):
-            if _has_secret_text(c, config):
-                return True
-        elif isinstance(c, list):
-            for part in c:
-                if isinstance(part, dict) and _has_secret_text(part.get("text", ""), config):
-                    return True
-    return False
+    """True if any message carries a secret/credential shape: its text, its
+    reasoning or the arguments of its tool calls."""
+    return any(_redact_message(m, config) is not m for m in api_messages)
 
 
 def redact_api_messages(config: "Config", api_messages: list[dict]) -> tuple[list[dict], int]:
     """Return a redacted copy of *api_messages* (originals untouched) + the count
     of messages that had something masked."""
-    from agent.security.redaction import redact
-    out: list[dict] = []
-    n = 0
-    for m in api_messages:
-        c = m.get("content")
-        if isinstance(c, str):
-            r = redact(c, config)
-            if r != c:
-                n += 1
-                m = {**m, "content": r}
-        elif isinstance(c, list):
-            changed = False
-            new_parts = []
-            for part in c:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
-                    r = redact(part["text"], config)
-                    if r != part["text"]:
-                        changed = True
-                        part = {**part, "text": r}
-                new_parts.append(part)
-            if changed:
-                n += 1
-                m = {**m, "content": new_parts}
-        out.append(m)
-    return out, n
+    out = [_redact_message(m, config) for m in api_messages]
+    return out, sum(1 for a, b in zip(out, api_messages) if a is not b)
 
 
 def route_privacy(config: "Config", api_messages: list[dict]) -> dict:

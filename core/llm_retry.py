@@ -187,7 +187,10 @@ async def _walk_candidates(config, role, kwargs, metrics_role, max_candidates, l
             last_exc = e
         except (APIConnectionError, APITimeoutError, InternalServerError, APIError) as e:
             try:
-                mark_rate_limited(entry.base_url, entry.model)
+                # 400/413/422 judge this request (too long, a field it does not
+                # take). The endpoint works, and the main turn may be using it.
+                if getattr(e, "status_code", None) not in (400, 413, 422):
+                    mark_rate_limited(entry.base_url, entry.model)
             except Exception:
                 logger.debug("llm_retry: mark_rate_limited failed", exc_info=True)
             try:

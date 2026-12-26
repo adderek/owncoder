@@ -37,12 +37,17 @@ def make_llm_client(config: "Config", base_url: str = "", api_key: str = ""):
 
     max_retries=0 — run_turn owns retry/failover; SDK retries would silently
     re-hit a wedged endpoint for another full timeout window each time.
-    Defaults to the active ``config.llm`` endpoint when url/key not given.
+    Defaults to the active ``config.llm`` endpoint when url/key not given. Its key
+    goes to that endpoint only: an entry elsewhere may have none on purpose
+    (config/loader.py clears it for an address chosen by a project config).
     """
     from openai import AsyncOpenAI
+    url = base_url or config.llm.base_url
+    if not api_key and str(url or "").rstrip("/") == str(config.llm.base_url or "").rstrip("/"):
+        api_key = config.llm.api_key
     return AsyncOpenAI(
-        base_url=base_url or config.llm.base_url,
-        api_key=api_key or config.llm.api_key,
+        base_url=url,
+        api_key=api_key or "local",     # "" would make an illegal "Bearer " header
         timeout=build_client_timeout(config),
         max_retries=0,
     )

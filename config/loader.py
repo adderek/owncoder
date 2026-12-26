@@ -1063,8 +1063,11 @@ def _apply_entry_to_llm(config: Config, name: str, entry: "ModelEntry") -> None:
         config.llm.model = entry.model
     config.llm.ctx_window = entry.ctx_window
     config.llm.cache_ttl = entry.cache_ttl
-    if entry.cache_breakpoints:      # "" = inherit whatever [agent] set
-        config.llm.cache_breakpoints = entry.cache_breakpoints
+    # "" = inherit whatever [agent] set, not what the previous entry had: an
+    # endpoint that does not know the markers may refuse the request.
+    if not hasattr(config, "_cache_breakpoints_base"):
+        config._cache_breakpoints_base = config.llm.cache_breakpoints
+    config.llm.cache_breakpoints = entry.cache_breakpoints or config._cache_breakpoints_base
     # "" = inherit [agent].vision. Assigned unconditionally (not only when set)
     # because this also runs on a live `/model use` switch: leaving the previous
     # entry's value behind would send images to a text-only model.

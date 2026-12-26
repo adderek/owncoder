@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -147,22 +148,30 @@ def profiles_path() -> Path:
     return Path.home() / ".config" / "agent" / "model_profiles.json"
 
 
-def load_profiles() -> dict[str, dict]:
+def _read() -> dict[str, dict] | None:
+    """The stored profiles, {} without a file, None when it cannot be read."""
     p = profiles_path()
     try:
-        data = json.loads(p.read_text())
+        prof = json.loads(p.read_text(encoding="utf-8"))["profiles"]
+        return {str(k): v for k, v in prof.items() if isinstance(v, dict)}
     except FileNotFoundError:
         return {}
     except Exception:
         logger.warning("model profiles: unreadable %s", p, exc_info=True)
-        return {}
-    prof = data.get("profiles") if isinstance(data, dict) else None
-    return {str(k): v for k, v in (prof or {}).items() if isinstance(v, dict)}
+        return None
+
+
+def load_profiles() -> dict[str, dict]:
+    return _read() or {}
 
 
 def _write(profiles: dict[str, dict]) -> None:
     p = profiles_path()
     p.parent.mkdir(parents=True, exist_ok=True)
+    if _read() is None:       # somebody's profiles are in there: keep the file
+        kept = p.with_name(f"{p.stem}.unreadable-{time.strftime('%Y%m%dT%H%M%S')}.json")
+        os.replace(p, kept)
+        logger.warning("model profiles: unreadable file kept as %s", kept)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps({"profiles": profiles}, indent=2, sort_keys=True))
     os.replace(tmp, p)

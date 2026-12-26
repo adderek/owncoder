@@ -1610,7 +1610,8 @@ class HookConfig:
 
     event: "pre_tool" (before the tool runs) | "post_tool" (after it returns) |
       "pre_turn" (before a user prompt is stored or sent; `tools` ignored, env is
-      USER_PROMPT, TURN_SOURCE, LLM_MODEL, LLM_BASE_URL instead of TOOL_*).
+      USER_PROMPT, USER_PROMPT_TRUNCATED, TURN_SOURCE, LLM_MODEL, LLM_BASE_URL
+      instead of TOOL_*).
     tools: tool-name globs this hook applies to (["*"] = all). e.g.
       ["edit_file", "replace_symbol"].
     command: shell command. Receives context in env: HOOK_EVENT, TOOL_NAME,

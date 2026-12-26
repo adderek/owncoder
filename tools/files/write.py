@@ -73,6 +73,7 @@ def write_file(path: str, content: str, expect_rev: str | None = None,
         if len(diff_lines) > 60:
             diff_summary += f"\n... ({len(diff_lines) - 60} more diff lines)"
     else:
+        _undo_stack.pop(path, None)   # text of a file deleted since is not this one's past
         diff_summary = f"(new file, {len(content.splitlines())} lines)"
 
     # _write_text goes through security.fs.safe_open when the harness is live:

@@ -183,17 +183,25 @@ def _read_current(root: Path, path: str) -> tuple[str | None, bool]:
     return raw.decode("utf-8", errors="replace"), False
 
 
+def _lines(text: str) -> list[str]:
+    """Lines with their ends. splitlines() also splits at form feeds and U+2028."""
+    parts = text.split("\n")
+    return [p + "\n" for p in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
 def _unified(path: str, before: str, after: str, context: int) -> tuple[str, int, int]:
     """(diff text, added, removed). Counts come from the diff, so a line that
     moved unchanged is not counted twice."""
     lines = list(difflib.unified_diff(
-        before.splitlines(keepends=True),
-        after.splitlines(keepends=True),
+        _lines(before), _lines(after),
         fromfile=f"a/{path}", tofile=f"b/{path}", n=context,
     ))
-    added = sum(1 for l in lines if l.startswith("+") and not l.startswith("+++"))
-    removed = sum(1 for l in lines if l.startswith("-") and not l.startswith("---"))
-    return "".join(lines), added, removed
+    # Past the two header lines: a removed "-- comment" also reads "--- comment".
+    added = sum(1 for l in lines[2:] if l.startswith("+"))
+    removed = sum(1 for l in lines[2:] if l.startswith("-"))
+    text = "".join(l if l.endswith("\n") else l + "\n\\ No newline at end of file\n"
+                   for l in lines)
+    return text, added, removed
 
 
 def pick_tier(file_count: int, churn: int, limits: Limits) -> str:
@@ -481,23 +489,29 @@ def session_changesets(session_id: str) -> list[Changeset]:
     return out
 
 
+def _round_key(cs: Changeset) -> tuple:
+    """Names one round. Turn ids start at 1 again in every process that resumes a
+    session, so the id alone would hide a new round behind an old one."""
+    return cs.turn_id, tuple(sorted((f.path, f.status, f.added, f.removed) for f in cs.files))
+
+
 def session_rollup(session_id: str, extra: "list[Changeset] | None" = None) -> Changeset:
     """The whole session's changeset: the QA log plus rounds not yet in it.
 
     *extra* carries live rounds the caller already holds (the round that just
     finished is written to the log at turn end, so it may or may not be there
-    yet). A round present in both is taken once — matched on ``turn_id``, with
-    an untagged (turn_id 0) extra always kept, since it cannot be matched.
+    yet). A round present in both is taken once — see ``_round_key``, with an
+    untagged (turn_id 0) extra always kept, since it cannot be matched.
     """
     rounds = session_changesets(session_id) if session_id else []
-    seen = {cs.turn_id for cs in rounds if cs.turn_id}
+    seen = {_round_key(cs) for cs in rounds if cs.turn_id}
     for cs in (extra or []):
         if not cs:
             continue
-        if cs.turn_id and cs.turn_id in seen:
+        if cs.turn_id and _round_key(cs) in seen:
             continue
         if cs.turn_id:
-            seen.add(cs.turn_id)
+            seen.add(_round_key(cs))
         rounds.append(cs)
     return merge_changesets(rounds)
 
@@ -509,13 +523,13 @@ class SessionRollup:
     resumed session rolls up the whole session) and the rounds it has watched
     since (which reach it before the log does). This holds both, reads the log
     exactly once — a round end must not re-read every A-record in a long
-    session — and drops a round it has already seen, matched on ``turn_id``.
+    session — and drops a round it has already seen (``_round_key``).
     """
 
     def __init__(self, session_id: str = "") -> None:
         self.session_id = session_id
         self._rounds: list[Changeset] = []
-        self._seen: set[int] = set()
+        self._seen: set[tuple] = set()
         self._loaded = False
 
     def _load(self) -> None:
@@ -524,19 +538,21 @@ class SessionRollup:
         self._loaded = True                     # set first: a failed read is final
         if self.session_id:
             for cs in session_changesets(self.session_id):
-                self._take(cs)
+                self._rounds.append(cs)         # the log holds each round once
+                if cs.turn_id:
+                    self._seen.add(_round_key(cs))
 
     def _take(self, cs: "Changeset | None") -> None:
         if not cs:
             return
-        # A UI may offer the same round twice (two views of one turn). turn_id
+        # A UI may offer the same round twice (two views of one turn). The key
         # catches that for a tagged round; identity catches an untagged one.
         if any(r is cs for r in self._rounds):
             return
         if cs.turn_id:
-            if cs.turn_id in self._seen:
+            if _round_key(cs) in self._seen:
                 return
-            self._seen.add(cs.turn_id)
+            self._seen.add(_round_key(cs))
         self._rounds.append(cs)
 
     def add(self, cs: "Changeset | None") -> None:

@@ -74,20 +74,21 @@ def parse_loop_args(arg: str) -> tuple[str, dict]:
         return "stop", {}
     interval = 0.0
     limit = 0
-    tokens = v.split()
-    while tokens:
-        tok = tokens[0]
+    rest = v          # cut from the front: the prompt keeps its line breaks
+    while rest:
+        tok, *tail = rest.split(None, 1)
+        after = tail[0] if tail else ""
         m = _INTERVAL_RE.match(tok.lower())
         if m and interval == 0.0:
             interval = float(m.group(1)) * _UNIT_S[m.group(2)]
-            tokens.pop(0)
+            rest = after
             continue
         if tok.lower().startswith("x") and tok[1:].isdigit() and limit == 0:
             limit = int(tok[1:])
-            tokens.pop(0)
+            rest = after
             continue
         break
-    prompt = " ".join(tokens).strip()
+    prompt = rest.strip()
     if not prompt:
         return "error", {"msg": "Usage: /loop [<interval like 30s|5m|1h>] [xN] <prompt> | stop"}
     if interval and interval < 5:

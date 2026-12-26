@@ -95,6 +95,11 @@ async def _action_name_current(agent: "Agent") -> bool:
     return False
 
 
+# Sessions the model gave no name for in this process: asked again only after
+# every other one had its turn.
+_backfill_failed: set[str] = set()
+
+
 async def _action_backfill(agent: "Agent") -> bool:
     """Name one older unnamed session per sweep (rate-limited)."""
     config = getattr(agent, "config", None)
@@ -108,7 +113,7 @@ async def _action_backfill(agent: "Agent") -> bool:
     # Oldest first: prefer to fill in the long tail of unnamed history.
     for summary in list_sessions(oldest_first=True):
         sid = summary.get("id")
-        if not sid or sid == current_id:
+        if not sid or sid == current_id or sid in _backfill_failed:
             continue
         if summary.get("message_count", 0) < 2:
             continue
@@ -120,14 +125,20 @@ async def _action_backfill(agent: "Agent") -> bool:
         if session is None or not needs_meta(session):
             continue
         meta = await generate_session_meta(session, messages, config)
-        if not meta:
-            continue
-        if apply_meta(session, meta):
-            await asyncio.to_thread(save_session, session, messages)
-            logger.debug("idle_tasks: backfilled session %s -> %r", sid, session.name)
-            return True
+        if meta:
+            # Read it again: the session may be open in another process, which
+            # has saved new messages while the model was thinking.
+            session, messages = load_session(sid)
+            if session is None or not needs_meta(session):
+                return False
+            if apply_meta(session, meta):
+                await asyncio.to_thread(save_session, session, messages, touch=False)
+                logger.debug("idle_tasks: backfilled session %s -> %r", sid, session.name)
+                return True
         # Generated nothing usable; stop here to avoid hammering the model.
+        _backfill_failed.add(sid)
         return False
+    _backfill_failed.clear()
     return False
 
 

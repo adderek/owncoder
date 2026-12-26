@@ -371,7 +371,8 @@ def read_text(path: Path | str, errors: str = "strict") -> str | None:
             logger.warning("vault: cannot read %s", enc.name)
             return None
     try:
-        return p.read_text(encoding="utf-8", errors=errors)
+        # Bytes, not read_text(): that would turn CRLF into LF.
+        return p.read_bytes().decode("utf-8", errors)
     except OSError:
         return None
 
@@ -526,10 +527,8 @@ def rewrite_jsonl(path: Path | str, records: list) -> bool:
             _write_private(enc, bytes(buf))
         _unlink_quietly(p)
     else:
-        p.write_text(
-            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records),
-            encoding="utf-8",
-        )
+        from agent._atomic import write_text_atomic
+        write_text_atomic(p, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))
     return True
 
 

@@ -947,6 +947,7 @@ class Agent:
                            cp.id, type(exc).__name__)
             if res.get("errors"):
                 note += f"  (partial: {res['errors']})"
+            note += _cp.describe_changed(res)
             return note
         except Exception:
             logger.debug("checkpoint note for failed turn failed", exc_info=True)

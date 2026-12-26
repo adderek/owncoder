@@ -23,7 +23,9 @@ pre_turn fires once per user turn, before the prompt is added to the history and
 before any model sees it (`tools` is ignored). Its env:
 
   HOOK_EVENT    pre_turn
-  USER_PROMPT   the prompt text (truncated)
+  USER_PROMPT   the prompt text
+  USER_PROMPT_TRUNCATED  "1" when USER_PROMPT was cut; a hook that judges the
+                prompt should refuse such a turn
   TURN_SOURCE   terminal | http | scheduler | notify | …
   LLM_MODEL     model the turn would start on
   LLM_BASE_URL  its endpoint — lets a hook treat local and cloud differently
@@ -52,7 +54,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _RESULT_ENV_CAP = 8_000   # keep TOOL_RESULT out of ARG_MAX / huge env territory
-_ARGS_ENV_CAP = 100_000   # bytes; Linux refuses one env string above 128 KiB
+_ARGS_ENV_CAP = 100_000   # TOOL_ARGS, USER_PROMPT; bytes; Linux refuses one env string above 128 KiB
 
 
 def _matching(config: "Config | None", event: str, tool: str) -> list["HookConfig"]:
@@ -71,7 +73,8 @@ def _matching(config: "Config | None", event: str, tool: str) -> list["HookConfi
     for h in getattr(hooks, "entries", []) or []:
         if getattr(h, "event", "") != event or not getattr(h, "command", "").strip():
             continue
-        globs = getattr(h, "tools", None) or ["*"]
+        # No tool to match before a turn: `tools` is ignored, as documented.
+        globs = ["*"] if event == "pre_turn" else getattr(h, "tools", None) or ["*"]
         if not any(fnmatch.fnmatch(tool, g) for g in globs):
             continue
         # D3: an unapproved project-layer hook is skipped, not run. The user is
@@ -222,13 +225,16 @@ async def run_pre_turn(config: "Config | None", prompt: str,
     if not hooks:
         return True, ""
     llm = getattr(config, "llm", None)
+    text = (prompt or "").replace("\0", "").encode("utf-8", "replace")
     env = {
         "HOOK_EVENT": "pre_turn",
-        "USER_PROMPT": (prompt or "")[:_RESULT_ENV_CAP],
+        "USER_PROMPT": text[:_ARGS_ENV_CAP].decode("utf-8", "ignore"),
         "TURN_SOURCE": source or "",
         "LLM_MODEL": str(getattr(llm, "model", "") or ""),
         "LLM_BASE_URL": str(getattr(llm, "base_url", "") or ""),
     }
+    if len(text) > _ARGS_ENV_CAP:
+        env["USER_PROMPT_TRUNCATED"] = "1"
     cwd = _cwd(config)
     for h in hooks:
         code, out = await _run(h, env, cwd, _network(config))

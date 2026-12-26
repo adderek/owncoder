@@ -7,16 +7,16 @@ matters most. This persists it under ``.agent/checkpoints/``:
     journal.jsonl        one line per recorded edit: {seq, path, blob, ts}
     checkpoints.json     the checkpoint markers
     blobs/ab/cdef…       pre-image contents, content-addressed by sha256
+    overwritten/<time>/  text a rollback replaced that no recorded edit had written
 
 Content addressing matters because the journal holds a *copy of the file before
 each edit*: ten edits to one large file would otherwise be ten copies. Identical
 pre-images collapse to one blob.
 
-Concurrency: appends are single ``O_APPEND`` writes, which the kernel keeps
-atomic per line, so two agents in one project interleave lines instead of
-corrupting them. The rewrite paths (trim after a rollback, prune) take an
-exclusive ``flock`` first, matching how core/gpu_lock.py coordinates across
-processes.
+Concurrency: several agents may work in one project and share these files. Every
+write takes an exclusive ``flock`` first, matching how core/gpu_lock.py coordinates
+across processes, and a trim removes named entries from what is on disk then, so it
+does not drop what another agent has appended since.
 
 The directory is in the built-in write-deny globs: the agent's own file tools
 must not be able to edit the record of what it changed.
@@ -27,6 +27,7 @@ import fcntl
 import hashlib
 import logging
 import os
+import shutil
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -44,6 +45,7 @@ _JOURNAL = "journal.jsonl"
 _CHECKPOINTS = "checkpoints.json"
 _LOCK = ".lock"
 _BLOBS = "blobs"
+_OVERWRITTEN = "overwritten"
 
 
 def enabled(config: "Config | None") -> bool:
@@ -95,7 +97,10 @@ def write_blob(directory: Path, content: str) -> str:
 
 
 def read_blob(directory: Path, digest: str) -> str | None:
-    content = vault.read_text(_blob_path(directory, digest))
+    try:
+        content = vault.read_text(_blob_path(directory, digest))
+    except UnicodeDecodeError:
+        content = None
     if content is None:
         logger.warning("checkpoints: pre-image blob %s is missing", digest[:12])
     return content
@@ -117,9 +122,8 @@ def append_entry(config: "Config", entry: dict, before: str | None) -> None:
     """Persist one journal entry. Never raises — journaling is best-effort."""
     try:
         directory = root(config)
-        directory.mkdir(parents=True, exist_ok=True)
-        record = _record(directory, entry, before)
-        vault.append_jsonl(directory / _JOURNAL, record)
+        with _exclusive(directory):       # a prune must not delete the blob in between
+            vault.append_jsonl(directory / _JOURNAL, _record(directory, entry, before))
     except Exception:
         logger.exception("checkpoints: failed to persist journal entry")
 
@@ -165,25 +169,58 @@ def load(config: "Config") -> tuple[list[dict], list[dict]]:
         })
     journal.sort(key=lambda e: e["seq"])
 
-    checkpoints: list[dict] = []
+    return journal, _load_checkpoints(directory)
+
+
+def _load_checkpoints(directory: Path) -> list[dict]:
     raw = vault.read_json(directory / _CHECKPOINTS)
     entries = raw.get("checkpoints", []) if isinstance(raw, dict) else (raw or [])
-    for item in entries:
-        if isinstance(item, dict) and item.get("id"):
-            checkpoints.append(item)
-    return journal, checkpoints
+    return [item for item in entries if isinstance(item, dict) and item.get("id")]
 
 
-def rewrite_journal(config: "Config", journal: list[dict]) -> None:
-    """Replace the journal wholesale — used after a rollback trims it."""
+def _key(record: dict) -> tuple:
+    """What names one entry. Two agents count seq on their own, so seq is not enough."""
+    return record.get("seq"), record.get("actor"), record.get("path"), record.get("ts")
+
+
+def _records(directory: Path) -> list[dict]:
+    return [r for r in vault.iter_jsonl(directory / _JOURNAL) if isinstance(r, dict)]
+
+
+def drop_entries(config: "Config", entries: list[dict]) -> None:
+    """Remove *entries* from the journal — used after a rollback trims it."""
     try:
         directory = root(config)
+        gone = {_key(e) for e in entries}
         with _exclusive(directory):
-            vault.rewrite_jsonl(directory / _JOURNAL, [
-                _record(directory, entry, entry.get("before")) for entry in journal
-            ])
+            vault.rewrite_jsonl(directory / _JOURNAL,
+                                [r for r in _records(directory) if _key(r) not in gone])
     except Exception:
-        logger.exception("checkpoints: failed to rewrite journal")
+        logger.exception("checkpoints: failed to trim journal")
+
+
+def save_overwritten(config: "Config | None", path: str, raw: bytes, stamp: str) -> str | None:
+    """Keep the text a rollback is about to replace. Returns where, None when not kept."""
+    if not enabled(config):
+        return None
+    try:
+        name = hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+        target = root(config) / _OVERWRITTEN / stamp / f"{name}-{Path(path).name}"
+        text = raw.decode("utf-8", "surrogateescape")
+        return str(target) if vault.write_text(target, text, errors="surrogateescape") else None
+    except Exception:
+        logger.exception("checkpoints: failed to keep the replaced text of %s", path)
+        return None
+
+
+def _prune_overwritten(directory: Path, cutoff: float) -> None:
+    base = directory / _OVERWRITTEN
+    for d in base.iterdir() if base.is_dir() else ():
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d)
+        except OSError:
+            logger.debug("checkpoints: could not remove %s", d, exc_info=True)
 
 
 def prune(config: "Config") -> dict:
@@ -195,49 +232,44 @@ def prune(config: "Config") -> dict:
     cfg = getattr(config, "checkpoints", None)
     max_age_days = float(getattr(cfg, "max_age_days", 7) or 0)
     directory = root(config)
-    if not directory.is_dir():
+    if not directory.is_dir() or vault.locked():
         return {"dropped": 0, "blobs_deleted": 0}
 
-    journal, checkpoints = load(config)
-    dropped = 0
-    if max_age_days > 0:
-        cutoff = time.time() - max_age_days * 86400
-        kept = [e for e in journal if float(e.get("ts") or 0) >= cutoff]
-        dropped = len(journal) - len(kept)
-        if dropped:
-            # A checkpoint whose journal window is gone can no longer roll
-            # anything back; drop it rather than leave a marker that lies.
-            oldest_seq = kept[0]["seq"] if kept else None
-            checkpoints = [c for c in checkpoints
-                           if oldest_seq is not None and int(c.get("seq", 0)) >= oldest_seq - 1]
-            journal = kept
-            rewrite_journal(config, journal)
-            save_checkpoints(config, checkpoints)
+    dropped = deleted = 0
+    with _exclusive(directory):
+        records = _records(directory)
+        if max_age_days > 0:
+            cutoff = time.time() - max_age_days * 86400
+            _prune_overwritten(directory, cutoff)
+            kept = [r for r in records if float(r.get("ts") or 0) >= cutoff]
+            dropped = len(records) - len(kept)
+            if dropped:
+                # A checkpoint whose journal window is gone can no longer roll
+                # anything back; drop it rather than leave a marker that lies.
+                oldest_seq = min((int(r.get("seq") or 0) for r in kept), default=None)
+                checkpoints = [c for c in _load_checkpoints(directory)
+                               if oldest_seq is not None and int(c.get("seq", 0)) >= oldest_seq - 1]
+                records = kept
+                vault.rewrite_jsonl(directory / _JOURNAL, records)
+                vault.write_json(directory / _CHECKPOINTS, {"checkpoints": checkpoints})
 
-    referenced = set()
-    for entry in journal:
-        before = entry.get("before")
-        if before is not None:
-            referenced.add(hashlib.sha256(before.encode("utf-8", "surrogatepass")).hexdigest())
-    deleted = 0
-    blobs_dir = directory / _BLOBS
-    if blobs_dir.is_dir():
-        with _exclusive(directory):
-            for shard in blobs_dir.iterdir():
-                if not shard.is_dir():
-                    continue
-                for blob in shard.iterdir():
-                    name = blob.name
-                    if name.endswith(vault.ENC_SUFFIX):
-                        name = name[: -len(vault.ENC_SUFFIX)]
-                    if shard.name + name not in referenced:
-                        try:
-                            blob.unlink()
-                            deleted += 1
-                        except OSError:
-                            pass
-                try:
-                    shard.rmdir()      # only succeeds once the shard is empty
-                except OSError:
-                    pass
+        referenced = {str(r["blob"]) for r in records if r.get("blob")}
+        blobs_dir = directory / _BLOBS
+        for shard in list(blobs_dir.iterdir()) if blobs_dir.is_dir() else ():
+            if not shard.is_dir():
+                continue
+            for blob in shard.iterdir():
+                name = blob.name
+                if name.endswith(vault.ENC_SUFFIX):
+                    name = name[: -len(vault.ENC_SUFFIX)]
+                if shard.name + name not in referenced:
+                    try:
+                        blob.unlink()
+                        deleted += 1
+                    except OSError:
+                        pass
+            try:
+                shard.rmdir()      # only succeeds once the shard is empty
+            except OSError:
+                pass
     return {"dropped": dropped, "blobs_deleted": deleted}

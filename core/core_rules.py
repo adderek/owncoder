@@ -86,7 +86,9 @@ def load_core(config) -> str:
     parts = []
     for path in sources(config):
         try:
-            body = _strip_comments(path.read_text(encoding="utf-8"))
+            # "replace": a bad byte in the project's file must not raise here and
+            # take the shipped rules with it.
+            body = _strip_comments(path.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             logger.warning("core rules unreadable: %s", path, exc_info=True)
             continue
@@ -135,7 +137,7 @@ def record_state(config) -> dict | None:
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "digest": current,
-        "previous": entries[-1]["digest"] if entries else "",
+        "previous": entries[-1].get("digest", "") if entries else "",
         "files": [],
     }
     for path in sources(config):
@@ -150,6 +152,9 @@ def record_state(config) -> dict | None:
         if "reason" not in record:
             record["reason"] = "unrecorded — file is not tracked by git"
         entry["files"].append(record)
+    from agent.security import vault
+    if not vault.persist_allowed():
+        return entry
     path = history_path(config)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

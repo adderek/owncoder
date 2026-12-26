@@ -105,8 +105,9 @@ the project or secrets in env no longer work; that is the point.
 ### D6 — pre_turn: **a hook may refuse a user prompt before any model sees it** (2026-11-11)
 
 `event = "pre_turn"` fires once per user turn, before the prompt is stored or
-sent. Env: `USER_PROMPT`, `TURN_SOURCE`, `LLM_MODEL`, `LLM_BASE_URL` (no
-`TOOL_*`; `tools` globs are ignored). Intended use: a local check on what leaves
+sent. Env: `USER_PROMPT` (up to 100 000 bytes; `USER_PROMPT_TRUNCATED` is set when
+it was cut), `TURN_SOURCE`, `LLM_MODEL`, `LLM_BASE_URL` (no `TOOL_*`; `tools`
+globs are ignored). Intended use: a local check on what leaves
 the machine, e.g. refuse a prompt naming a customer when the endpoint is not local.
 
 - `block = true` + non-zero exit, launch failure or timeout → turn refused.

@@ -53,6 +53,13 @@ def log(record: dict) -> None:
     if not enabled:
         return
     try:
+        from agent.security import vault
+        if not vault.persist_allowed():
+            return
+        if vault.encrypting() and record.get("events"):
+            # This file is shared by all projects and not sealed: numbers only.
+            record = {**record, "events": [{k: v for k, v in ev.items() if k != "text"}
+                                           for ev in record["events"] if isinstance(ev, dict)]}
         rec = {"v": SCHEMA, "ts": round(time.time(), 3), **record}
         line = json.dumps(rec, separators=(",", ":"), default=str) + "\n"
         f = _file()

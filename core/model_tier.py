@@ -208,14 +208,8 @@ def apply_entry(agent, config: "Config", entry_name: str) -> bool:
         return False  # already active
 
     endpoint_changed = (config.llm.base_url != e.base_url) or (config.llm.api_key != e.api_key)
-    config.llm.base_url = e.base_url
-    config.llm.api_key = e.api_key
-    if e.model:
-        config.llm.model = e.model
-    config.llm.ctx_window = e.ctx_window
-    config.llm.max_output_tokens = e.max_output_tokens
-    config.llm.temperature = e.temperature
-    config.llm.assume_available = getattr(e, "assume_available", False)
+    from agent.config.loader import _apply_entry_to_llm
+    _apply_entry_to_llm(config, entry_name, e)
     config.model_roles["default"] = entry_name
 
     if endpoint_changed:
@@ -306,11 +300,8 @@ def escalate_mid_turn(config: "Config", reason: str = "confidence"):
             "turn is pinned local-only (private mode)", reason, strong,
         )
         return None
-    config.llm.base_url = e.base_url
-    config.llm.api_key = e.api_key
-    if e.model:
-        config.llm.model = e.model
-    config.llm.ctx_window = e.ctx_window
+    from agent.config.loader import _apply_entry_to_llm
+    _apply_entry_to_llm(config, strong, e)
     from agent.core.llm_client import make_llm_client
     return make_llm_client(config, base_url=e.base_url, api_key=e.api_key)
 

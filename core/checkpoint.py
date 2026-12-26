@@ -275,6 +275,32 @@ def _resolve_path(path: str) -> Path:
     return _resolve(path)
 
 
+def _keep_foreign_text(last: dict, fpath: Path, stamp: str) -> str | None:
+    """Save the file's text when it is not what the *last* recorded edit left.
+
+    The user or a shell command changed it since, and no journal entry has that
+    text. Returns the copy's path ("" when it could not be kept), None when there
+    is nothing to save.
+    """
+    if not last.get("after_sha") or not fpath.is_file():
+        return None
+    raw = fpath.read_bytes()
+    # before_sha: undo_file has put the earlier text back.
+    if sha_text(raw.decode("utf-8", errors="replace")) in (last["after_sha"], last.get("before_sha")):
+        return None
+    from agent.core import checkpoint_store as store
+    return store.save_overwritten(_config, last["path"], raw, stamp) or ""
+
+
+def describe_changed(res: dict) -> str:
+    """What a rollback replaced that no recorded edit had written, "" when nothing."""
+    changed = res.get("changed_elsewhere") or {}
+    if not changed:
+        return ""
+    return "  Also replaced changes made outside the edit tools: " + ", ".join(
+        f"{p} (copy: {kept})" if kept else f"{p} (no copy kept)" for p, kept in changed.items())
+
+
 def rollback_to(checkpoint_id: str) -> dict:
     """Revert every edit made after *checkpoint_id*. Returns a summary dict."""
     cp = _checkpoints.get(checkpoint_id)
@@ -286,11 +312,20 @@ def rollback_to(checkpoint_id: str) -> dict:
     restored: list[str] = []
     deleted: list[str] = []
     errors: list[str] = []
+    failed: set[str] = set()
+    changed: dict[str, str] = {}
+    seen: set[str] = set()
+    stamp = time.strftime("%Y%m%dT%H%M%S")
     for entry in reversed(after):
         path = entry["path"]
         before = entry["before"]
         try:
             fpath = _resolve_path(path)
+            if path not in seen:
+                seen.add(path)
+                kept = _keep_foreign_text(entry, fpath, stamp)
+                if kept is not None:
+                    changed[path] = kept
             # Through the write gate: the grant that allowed the edit may
             # since have been narrowed to read-only.
             from agent.tools.files.paths import _gated, _write_text
@@ -314,16 +349,19 @@ def rollback_to(checkpoint_id: str) -> dict:
                 restored.append(path)
         except Exception as e:  # keep going; report at end
             errors.append(f"{path}: {e}")
+            failed.add(path)
 
-    # Trim journal + drop checkpoints created after this one.
+    # Trim journal + drop checkpoints created after this one. The entries of a
+    # file that could not be restored stay: they hold the only copy of its text.
     global _edits_since_auto
     _edits_since_auto = 0        # the edits that were counting toward one are gone
-    _journal[:] = [e for e in _journal if e["seq"] <= cp.seq]
+    gone = [e for e in after if e["path"] not in failed]
+    _journal[:] = [e for e in _journal if e["seq"] <= cp.seq or e["path"] in failed]
     for cid in [c.id for c in _checkpoints.values() if c.seq > cp.seq]:
         _checkpoints.pop(cid, None)
     if _persisted():
         from agent.core import checkpoint_store as store
-        store.rewrite_journal(_config, _journal)
+        store.drop_entries(_config, gone)
         _save_checkpoints()
 
     # De-dup while preserving the fact a file may appear in both lists across
@@ -332,10 +370,13 @@ def rollback_to(checkpoint_id: str) -> dict:
         "ok": True,
         "checkpoint": cp.id,
         "label": cp.label,
-        "restored": sorted(set(restored) - set(deleted)),
-        "deleted": sorted(set(deleted)),
-        "reverted_edits": len(after),
+        "restored": sorted(set(restored) - set(deleted) - failed),
+        "deleted": sorted(set(deleted) - failed),
+        "reverted_edits": len(gone),
     }
+    if changed:
+        # path -> copy of the replaced text, "" when none could be kept
+        result["changed_elsewhere"] = changed
     if errors:
         result["errors"] = errors
     return result
@@ -374,6 +415,7 @@ def run_checkpoint_command(arg: str) -> str:
             f"Rolled back to {res['checkpoint']} ('{res['label']}'): "
             f"{len(res['restored'])} restored, {len(res['deleted'])} deleted, "
             f"{res['reverted_edits']} edits reverted."
+            + describe_changed(res)
             + (f"  errors: {res['errors']}" if res.get("errors") else "")
         )
 
