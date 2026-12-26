@@ -185,9 +185,9 @@ class RelayLink:
                 if data.get("type") != "enc":
                     logger.warning("relay_link %s: plaintext frame dropped (e2e enabled)", self._name)
                     continue
-                inner = self._e2e.decrypt(data)
+                inner, why = self._e2e.receive(data)
                 if inner is None:
-                    logger.warning("relay_link %s: undecryptable frame dropped", self._name)
+                    logger.warning("relay_link %s: frame dropped: %s", self._name, why)
                     continue
                 bound_to = inner.get("to")
                 if bound_to is not None and bound_to != self._name:

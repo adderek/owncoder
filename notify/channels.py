@@ -232,9 +232,17 @@ class RelayChannel:
                 if data.get("type") != "enc":
                     logger.warning("notify channel %s: plaintext message dropped (e2e enabled)", self.name)
                     continue
-                inner = self._e2e.decrypt(data)
+                # An answer is single-use (question ids in the broker) and an
+                # update query only asks: an old client keeps both, so it can
+                # still fetch the build that stamps its messages.
+                inner, why = self._e2e.receive(data, unstamped_ok=("answer", "update_query"))
                 if inner is None:
-                    logger.warning("notify channel %s: undecryptable envelope dropped", self.name)
+                    logger.warning("notify channel %s: envelope dropped: %s", self.name, why)
+                    continue
+                bound_to = inner.get("to")
+                if bound_to is not None and bound_to != self.name:
+                    logger.warning("notify channel %s: message addressed to %r (relay redirect?) — dropped",
+                                   self.name, bound_to)
                     continue
                 data = inner
             msg_type = data.get("type")

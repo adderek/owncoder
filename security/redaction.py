@@ -6,8 +6,9 @@ masks secrets that still reach the LLM through command stdout, `env` dumps,
 diffs, logs, or files that aren't on the deny-glob list.
 
 Two layers:
-  1. Literal masking of secret values pulled from config (model api_keys, notify
-     hello tokens, e2e key material) — exact-substring replacement.
+  1. Literal masking of secret values pulled from config (api_keys, credentials
+     in MCP env and headers) — exact-substring replacement. Secrets the config
+     only points at (token_file, e2e_key_file) are not read here.
   2. Pattern masking of well-known credential shapes (provider keys, private-key
      PEM blocks, JWTs, URL-embedded creds, KEY=value env assignments).
 
@@ -64,44 +65,47 @@ _PLACEHOLDER_RE = re.compile(r"^(?:x{3,}|\*{3,}|\.{3,}|<[^>]+>|change[_-]?me|you
 _MIN_LITERAL_LEN = 8
 
 
+# Names of MCP env vars and HTTP headers whose value is a credential. The rest
+# (paths, log levels) must stay readable in tool output.
+_SENSITIVE_NAME_RE = re.compile(r"token|secret|passw|key|credential|auth|cookie", re.IGNORECASE)
+
+# What people write into a key field for a server that checks none. Masking
+# these would blank ordinary words.
+_DUMMY_KEYS = {
+    "local", "none", "changeme", "password", "not-needed", "notneeded",
+    "not-required", "no-key-required", "sk-no-key-required", "dummy-key",
+    "lm-studio", "anything", "placeholder",
+}
+
+
 def _config_literals(config: "Config | None") -> list[str]:
+    """Secret values held by *config*, longest first (one may contain another)."""
     if config is None:
         return []
     out: set[str] = set()
 
     def _add(v) -> None:
-        if isinstance(v, str) and len(v) >= _MIN_LITERAL_LEN:
+        # An unresolved "env:"/"file:" reference is a name, not a secret.
+        if (isinstance(v, str) and len(v) >= _MIN_LITERAL_LEN
+                and not v.startswith(("env:", "file:"))
+                and v.lower() not in _DUMMY_KEYS and not _PLACEHOLDER_RE.match(v)):
             out.add(v)
 
-    try:
-        _add(getattr(config.llm, "api_key", None))
-    except Exception:
-        pass
-    # All configured model endpoints.
-    try:
-        registry = getattr(config, "models", None)
-        entries = getattr(registry, "entries", None) or getattr(registry, "models", None)
-        if isinstance(entries, dict):
-            entries = entries.values()
-        for e in entries or []:
-            _add(getattr(e, "api_key", None))
-    except Exception:
-        pass
-    # Action classifier key (resolved from file:/env: at load).
-    try:
-        _add(getattr(getattr(config, "classify", None), "api_key", None))
-    except Exception:
-        pass
-    # Notify channel secrets (hello tokens, e2e key files' inline values).
-    try:
-        for ch in getattr(getattr(config, "notify", None), "channels", None) or []:
-            _add(getattr(ch, "token", None))
-            _add(getattr(ch, "hello_token", None))
-    except Exception:
-        pass
+    for section, field in (("llm", "api_key"), ("embeddings", "api_key"),
+                           ("tool_compaction", "api_key"), ("classify", "api_key"),
+                           ("web_search", "marginalia_api_key")):
+        _add(getattr(getattr(config, section, None), field, None))
+    for entry in (getattr(config, "model_entries", None) or {}).values():
+        _add(getattr(entry, "api_key", None))
+    for server in getattr(getattr(config, "mcp", None), "servers", None) or []:
+        for values in (getattr(server, "env", None), getattr(server, "headers", None)):
+            for name, value in (values or {}).items():
+                if isinstance(value, str) and _SENSITIVE_NAME_RE.search(str(name)):
+                    _add(value)
+                    # "Bearer <token>": the token also leaks on its own.
+                    _add(value.rsplit(" ", 1)[-1])
 
-    # Never treat trivial defaults as secret.
-    return [s for s in out if s.lower() not in ("local", "none", "changeme", "password")]
+    return sorted(out, key=len, reverse=True)
 
 
 def redact(text: str, config: "Config | None" = None) -> str:

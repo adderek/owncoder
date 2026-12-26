@@ -70,6 +70,11 @@ channel; per-question policy decides whether agent answers are accepted.
   e2e on (no downgrade). Cross-implementation vector pinned in
   `tests/unit/test_notify_e2e.py` and the Android client's `CryptoTest.kt`.
   Generate: `openssl rand -base64 32 > ~/.config/agent/notify-e2e.key`.
+  Replay: the sender's clock is inside the ciphertext (`_ts`). The agent takes a
+  message once, within 5 minutes, and not from before its own start. So phone and
+  agent clocks must agree. An app built before 2026-12-26 sends no `_ts`: its
+  answers and update queries still work, its voice and control messages are
+  dropped with a log line until it is updated.
 
 ## Config
 
@@ -187,7 +192,7 @@ ui_server:
   relay_token_file: ~/.config/agent/relay.token
   # set is omitted on purpose: a lost or unlocked phone must not be able to
   # rewrite the model, autonomy or plan. Add it to opt in.
-  remote_actions: [chat, answer, stop, inject, changeset_diff]
+  remote_actions: [chat, answer, stop, inject, changeset_diff]   # [] = nothing
 ```
 
 A frame whose action is not listed is logged and dropped, never raised: the relay

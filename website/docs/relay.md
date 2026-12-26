@@ -44,7 +44,7 @@ Options include `--host` (default `0.0.0.0`), `--agent-token-file` / `--client-t
 | Client can | Answer a question: pick an option, or free text | Send control frames: `chat`, `answer`, `stop`, `inject`, `changeset_diff` |
 | Off by default | yes | yes |
 
-The control frame `set` (changing model, autonomy, plan or notify settings) is excluded by default. A lost or unlocked phone should not be able to rewrite agent configuration. You can opt in by adding `"set"` to `remote_actions`. Frames not on the list are logged and dropped.
+The control frame `set` (changing model, autonomy, plan or notify settings) is excluded by default. A lost or unlocked phone should not be able to rewrite agent configuration. You can opt in by adding `"set"` to `remote_actions`. Frames not on the list are logged and dropped; an empty list allows nothing.
 
 ### Notifications and answers
 
@@ -81,7 +81,7 @@ The local UI keeps working in parallel. The remote client renders a profile suit
 
 ## End-to-end encryption
 
-Set `e2e_key_file` on both links. The key is a secret shared only by the agent and the client; the relay never sees it. Payloads are encrypted with AES-256-GCM and the relay forwards opaque ciphertext envelopes, so it can neither read nor forge messages. Failure is closed: if the key cannot be read, the channel is disabled instead of falling back to plaintext, and plaintext messages are dropped once e2e is on.
+Set `e2e_key_file` on both links. The key is a secret shared only by the agent and the client; the relay never sees it. Payloads are encrypted with AES-256-GCM and the relay forwards opaque ciphertext envelopes, so it can neither read nor forge messages. It cannot replay them either: the agent takes each message once and only within 5 minutes of its sending, so keep the clocks of phone and agent right. An app built before 2026-12-26 must be updated before its voice and control messages are accepted; answers keep working. Failure is closed: if the key cannot be read, the channel is disabled instead of falling back to plaintext, and plaintext messages are dropped once e2e is on.
 
 Generate a key:
 

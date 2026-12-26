@@ -607,6 +607,12 @@ def _make_handler(rag_db: str, asm_db: str, working_dir: str):
             self._send(html.encode(), "text/html; charset=utf-8")
 
         def do_GET(self):
+            # Without this a web page whose name is re-pointed at 127.0.0.1
+            # reads the project's files through the visitor's browser.
+            from agent.ui_server.auth import origin_host_error, validate_origin_host
+            if not validate_origin_host(self):
+                self.send_json(origin_host_error(self), 403)
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             qs = urllib.parse.parse_qs(parsed.query)
