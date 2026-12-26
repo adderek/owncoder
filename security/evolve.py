@@ -114,6 +114,15 @@ async def _distill(config, material: str) -> list[dict]:
     return out
 
 
+def _confidence(lesson: dict) -> float:
+    """Asked for as 0.0-1.0; some models answer in words. Anything else is 0."""
+    value = lesson.get("confidence")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return {"high": 0.9, "medium": 0.5}.get(str(value).strip().lower(), 0.0)
+
+
 def run_evolve_command(config, arg: str) -> str:
     """Sync handler for `/security evolve` (distill own findings + quarantine → KB)."""
     import asyncio
@@ -132,7 +141,8 @@ def run_evolve_command(config, arg: str) -> str:
         return f"Error: {lessons[0]['_error']}"
 
     # Cold gate: only confident, well-formed lessons reach the trusted KB.
-    keep = [L for L in lessons if float(L.get("confidence", 0) or 0) >= _MIN_LESSON_CONF]
+    lessons = [{**L, "confidence": _confidence(L)} for L in lessons]
+    keep = [L for L in lessons if L["confidence"] >= _MIN_LESSON_CONF]
     dropped = len(lessons) - len(keep)
     added = knowledge.add_lessons(config, keep, source="evolve")
     return (f"Evolve: distilled {len(lessons)} candidate lesson(s) "

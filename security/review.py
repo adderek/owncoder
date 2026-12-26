@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent.core.json_text import extract_json
+from agent.security import vault
 
 _SRC_EXTS = {
     ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".go", ".rs", ".py", ".js", ".ts",
@@ -31,7 +33,7 @@ _SRC_EXTS = {
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "build",
               "dist", "target", "vendor", ".agent", "test", "tests", "testdata",
               "_vendor", "vendored", "third_party", "third-party", "thirdparty",
-              "3rdparty", "site-packages", "bower_components", "Pods", ".next", ".nuxt"}
+              "3rdparty", "site-packages", "bower_components", "pods", ".next", ".nuxt"}
 
 _WINDOW_LINES = 320
 _OVERLAP = 30
@@ -64,6 +66,7 @@ _CRITIQUE_SYSTEM = (
     '"reason": "<short>"}. JSON only, no prose."'
 )
 _MAX_OUTPUT_TOKENS = 1100
+_CRITIQUE_BATCH = 20       # findings per judge call; its answer must fit the limit
 
 _SYSTEM = (
     "You are a security auditor reading source code to find real, exploitable "
@@ -85,6 +88,7 @@ def _select_files(target: str) -> list[Path]:
     root = Path(target)
     if root.is_file():
         return [root]
+    real_root = root.resolve()
     # Honor the project's .agent.ignore (vendored/third-party exclusions).
     try:
         from agent.security.secaudit import _ignore_matcher
@@ -98,6 +102,10 @@ def _select_files(target: str) -> list[Path]:
             if Path(fn).suffix.lower() not in _SRC_EXTS:
                 continue
             fp = Path(dp) / fn
+            # A repository may link to a file outside it; that one was not
+            # offered for review and must not be sent to the model.
+            if fp.is_symlink() and real_root not in fp.resolve().parents:
+                continue
             if matcher is not None and matcher.matches(os.path.relpath(fp, root)):
                 continue
             out.append(fp)
@@ -123,6 +131,49 @@ def _windows(lines: list[str]):
 def _parse(out: str) -> list[dict]:
     items = extract_json(out, list)
     return [i for i in items if isinstance(i, dict)] if items else []
+
+
+def _read_answer(resp, key: str) -> tuple[list[dict], str]:
+    """(items, problem) of a model's answer. *problem* is "" only for a complete
+    JSON list; of an answer cut off half-way the finished items (those with
+    *key*) are kept."""
+    choice = resp.choices[0] if resp.choices else None
+    raw = (choice.message.content or "") if choice else ""
+    items = extract_json(raw, list)
+    if items is not None:
+        return [i for i in items if isinstance(i, dict)], ""
+    decoder, found, pos = json.JSONDecoder(), [], raw.find("{")
+    while pos >= 0:
+        try:
+            value, end = decoder.raw_decode(raw, pos)
+        except ValueError:
+            end = pos + 1
+        else:
+            if key in value:
+                found.append(value)
+        pos = raw.find("{", end)
+    if getattr(choice, "finish_reason", None) == "length":
+        return found, "answer cut off at the output limit"
+    return found, "answer is not the JSON list asked for" if raw.strip() else "empty answer"
+
+
+def _number(value) -> int | None:
+    """A line or index the way models write it: 12, "12", "L12-14", [12, 14]."""
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(value) if abs(value) < 1e9 else None
+    m = re.search(r"\d{1,9}", value) if isinstance(value, str) else None
+    return int(m.group()) if m else None
+
+
+def _cell(value) -> str:
+    """Model text as one cell of a Markdown table."""
+    return " ".join(str(value).replace("|", "/").split())
+
+
+def _loc(it: dict) -> str:
+    return f"{it['file']}:{it['line'] if it.get('line') is not None else '?'}"
 
 
 _CALL_RE = re.compile(r"\b([A-Za-z_]\w{2,})\s*\(")
@@ -164,7 +215,9 @@ def _context_block(chunk: list[str], base_line: int, rel: str, symbols: dict | N
 async def _review_window(config, rel: str, base_line: int, chunk: list[str],
                          symbols: dict | None = None, samples: int = 1,
                          base_temp: float = 0.1, system: str = _SYSTEM,
-                         local_only: bool = False) -> list[dict]:
+                         local_only: bool = False) -> tuple[list[dict], str]:
+    """(findings, problem). *problem* says why no sample gave a readable answer;
+    "" means the model has read the window."""
     numbered = "\n".join(f"{base_line + i}: {ln}" for i, ln in enumerate(chunk))
     ctx = _context_block(chunk, base_line, rel, symbols)
     user = (ctx + f"File: {rel} (lines {base_line}-{base_line + len(chunk) - 1})\n"
@@ -173,34 +226,44 @@ async def _review_window(config, rel: str, base_line: int, chunk: list[str],
     # kept (max recall); _agree counts how many samples saw each one.
     from agent.core.llm_retry import call_role_with_failover
     agg: dict = {}
+    problem, answered = "", False
     for s in range(max(1, samples)):
-        resp, _name, _entry = await call_role_with_failover(
-            config, "review",
-            messages=[{"role": "system", "content": system},
-                      {"role": "user", "content": user}],
-            max_tokens=_MAX_OUTPUT_TOKENS,
-            temperature=min(base_temp + 0.2 * s, 1.2),
-            metrics_role="security-review",
-            local_only=local_only,
-        )
-        raw = (resp.choices[0].message.content or "") if resp.choices else ""
-        for it in _parse(raw):
-            if not isinstance(it, dict) or "line" not in it:
+        try:
+            resp, _name, _entry = await call_role_with_failover(
+                config, "review",
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                max_tokens=_MAX_OUTPUT_TOKENS,
+                temperature=min(base_temp + 0.2 * s, 1.2),
+                metrics_role="security-review",
+                local_only=local_only,
+            )
+        except Exception as e:  # noqa: BLE001 - the other samples still count
+            problem = f"{type(e).__name__}: {e}"
+            continue
+        items, bad = _read_answer(resp, "line")
+        if bad:
+            problem = bad
+        else:
+            answered = True
+        for it in items:
+            if "line" not in it:
                 continue
-            key = (it.get("line"), str(it.get("class", "?"))[:40])
+            line = _number(it["line"])
+            key = (line, _cell(it.get("class", "?"))[:40])
             if key in agg:
                 agg[key]["_agree"] += 1
                 continue
             agg[key] = {
                 "file": rel,
-                "line": it.get("line"),
-                "severity": str(it.get("severity", "medium")).lower(),
-                "class": str(it.get("class", "?"))[:40],
+                "line": line,
+                "severity": _cell(it.get("severity", "medium")).lower(),
+                "class": key[1],
                 "detail": str(it.get("detail", ""))[:300],
                 "_agree": 1,
                 "_samples": max(1, samples),
             }
-    return list(agg.values())
+    return list(agg.values()), "" if answered else problem
 
 
 def _boundary_windows(lines: list[str], boundaries: list[int]):
@@ -249,24 +312,83 @@ def _file_windows(config, path: Path):
             boundaries = [c["start_line"] - 1 for c in chunks if c.get("start_line")]
     except Exception:  # noqa: BLE001 - tree-sitter missing/unparseable
         boundaries = []
-    if boundaries:
-        return list(_boundary_windows(lines, boundaries))
-    return list(_windows(lines))
+    windows = _boundary_windows(lines, boundaries) if boundaries else _windows(lines)
+    return [(bl, chunk) for bl, chunk in windows if any(ln.strip() for ln in chunk)]
 
 
-def estimate(config, target: str) -> tuple[int, int]:
+def _signature(path: Path) -> str:
+    st = path.stat()
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def _window_id(base_line: int, chunk: list[str]) -> str:
+    return f"{base_line}+{len(chunk)}"
+
+
+@dataclass
+class _Plan:
+    """What one review will read."""
+    files: list[Path] = field(default_factory=list)     # with something to read
+    skipped: int = 0                                    # unchanged since last time
+    tasks: list[tuple] = field(default_factory=list)    # (file, base_line, chunk)
+    signatures: dict[Path, str] = field(default_factory=dict)
+    windows: dict[Path, list[str]] = field(default_factory=dict)   # all of a file
+    truncated: bool = False
+    unreadable: list[Path] = field(default_factory=list)
+
+
+def _plan(config, target: str, incremental: bool) -> _Plan:
+    plan = _Plan()
+    state = _load_state(config) if incremental else {}
+    for f in _select_files(target):
+        try:
+            # Taken before reading: an edit made while the model is busy then
+            # shows as a change next time.
+            sig = _signature(f)
+            with f.open("rb"):
+                pass
+        except OSError:
+            plan.files.append(f)
+            plan.unreadable.append(f)
+            continue
+        known = _file_state(state, f, sig)
+        if known.get("complete"):
+            plan.skipped += 1
+            continue
+        plan.files.append(f)
+        if len(plan.tasks) > _MAX_WINDOWS:
+            continue
+        plan.signatures[f] = sig
+        done = set(known.get("read", []))
+        windows = _file_windows(config, f)
+        if not windows:         # blank file
+            plan.files.pop()
+            plan.skipped += 1
+            continue
+        plan.windows[f] = [_window_id(*w) for w in windows]
+        plan.tasks += [(f, *w) for w in windows if _window_id(*w) not in done]
+    plan.truncated = len(plan.tasks) > _MAX_WINDOWS
+    del plan.tasks[_MAX_WINDOWS:]
+    return plan
+
+
+def estimate(config, target: str, incremental: bool = False) -> tuple[int, int]:
     """Cheap pre-scan (no LLM): (source file count, windows that will be sent).
 
     Windows are capped at _MAX_WINDOWS — the returned count reflects what will
     actually run, so the UI banner is honest.
     """
-    files = _select_files(target)
-    windows = 0
-    for f in files:
-        windows += len(_file_windows(config, f))
-        if windows >= _MAX_WINDOWS:
-            return len(files), _MAX_WINDOWS
-    return len(files), windows
+    plan = _plan(config, target, incremental)
+    return len(plan.files), len(plan.tasks)
+
+
+def estimate_command(config, arg: str) -> tuple[int, int] | None:
+    """estimate() for the arguments of `/security review`; None if it reads nothing."""
+    cmd = _parse_command(arg)
+    if cmd.verb in ("clear", "history"):
+        return None
+    target, err = _resolve_target(config, cmd.path)
+    return None if err else estimate(config, str(target), cmd.incremental)
 
 
 def _state_path(config) -> Path:
@@ -277,19 +399,33 @@ def _state_path(config) -> Path:
 
 
 def _load_state(config) -> dict:
-    p = _state_path(config)
-    if not p.exists():
-        return {}
-    try:
-        return json.loads(p.read_text())
-    except (json.JSONDecodeError, OSError):
-        return {}
+    state = vault.read_json(_state_path(config))
+    return state if isinstance(state, dict) else {}
 
 
-def _save_state(config, state: dict) -> None:
-    p = _state_path(config)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(state, indent=0))
+def _file_state(state: dict, path: Path, signature: str) -> dict:
+    """What is known about *path* as it is now; {} if it changed. Entries of older
+    versions have no signature: they also marked files whose model call failed."""
+    entry = state.get(str(path.resolve()))
+    if isinstance(entry, dict) and entry.get("signature") == signature:
+        return entry
+    return {}
+
+
+def _save_state(config, plan: _Plan, read: dict[Path, set[str]]) -> None:
+    """Record the windows a model has *read*, file by file."""
+    import time as _t
+    state = _load_state(config)
+    for f, windows in read.items():
+        sig = plan.signatures[f]
+        done = windows | set(_file_state(state, f, sig).get("read", []))
+        state[str(f.resolve())] = {
+            "signature": sig,
+            "read": sorted(done),
+            "complete": done >= set(plan.windows[f]),
+            "reviewed_at": _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime()),
+        }
+    vault.write_json(_state_path(config), state, indent=0)
 
 
 def _history_dir(config) -> Path:
@@ -304,29 +440,33 @@ def _fkey(it: dict) -> str:
     return f"{it.get('file')}:{it.get('line')}:{it.get('class')}"
 
 
-def _load_latest(config) -> list[dict]:
-    p = _latest_path(config)
-    if not p.exists():
+def _load_latest(config, target: str | None = None) -> list[dict]:
+    """Findings of the latest full review; of *target* only, if given."""
+    data = vault.read_json(_latest_path(config))
+    if not isinstance(data, dict) or (target is not None and data.get("target") != target):
         return []
-    try:
-        return json.loads(p.read_text()).get("findings", [])
-    except (json.JSONDecodeError, OSError, AttributeError):
-        return []
+    found = data.get("findings")
+    return [x for x in found if isinstance(x, dict)] if isinstance(found, list) else []
 
 
-def _persist_findings(config, target: str, findings: list[dict]) -> tuple[int, int]:
-    """Save findings as latest + timestamped history. Returns (new, fixed) vs prior."""
+def _persist_findings(config, target: str, findings: list[dict],
+                      unread: frozenset[str] | set[str] = frozenset()) -> tuple[int, int]:
+    """Save findings as latest + timestamped history. Returns (new, fixed) vs prior.
+
+    *unread*: files this run did not read to the end. Their earlier findings
+    stay in `latest`; nobody has seen that they are gone.
+    """
     import time as _t
-    prev = {_fkey(x) for x in _load_latest(config)}
     now = {_fkey(x) for x in findings}
-    new = len(now - prev)
-    fixed = len(prev - now)
+    prev = {_fkey(x): x for x in _load_latest(config, target)}
+    kept = [x for k, x in prev.items() if k not in now and x.get("file") in unread]
+    new = len(now - prev.keys())
+    fixed = len(prev.keys() - now) - len(kept)
     d = _history_dir(config)
-    d.mkdir(parents=True, exist_ok=True)
     stamp = _t.strftime("%Y%m%dT%H%M%SZ", _t.gmtime())
     payload = {"reviewed_at": stamp, "target": target, "findings": findings}
-    (d / f"review-{stamp}.json").write_text(json.dumps(payload, indent=2))
-    _latest_path(config).write_text(json.dumps(payload, indent=2))
+    vault.write_json(d / f"review-{stamp}.json", payload)
+    vault.write_json(_latest_path(config), {**payload, "findings": findings + kept})
     return new, fixed
 
 
@@ -339,9 +479,10 @@ def clear_history(config) -> str:
         shutil.rmtree(d, ignore_errors=True)
         removed.append("review_history/")
     sp = _state_path(config)
-    if sp.exists():
-        sp.unlink()
-        removed.append("review_state.json")
+    for p in (sp, vault.sealed_path(sp)):
+        if p.exists():
+            p.unlink()
+            removed.append(p.name)
     if not removed:
         return "Nothing to clear (no review history or state)."
     return ("Cleared: " + ", ".join(removed) +
@@ -387,11 +528,12 @@ def _dedupe_sort(findings: list[dict]) -> list[dict]:
     return uniq
 
 
-async def _self_critique(config, findings: list[dict], target: str, base,
-                         local_only: bool = False) -> dict:
-    """One LLM pass judging each finding keep/drop. Returns {index: verdict-dict}."""
+async def _self_critique(config, findings: list[dict], base,
+                         local_only: bool = False) -> tuple[dict, str]:
+    """LLM passes judging each finding keep/drop: ({index: verdict-dict}, problem)."""
+    from agent.core.llm_retry import call_role_with_failover
     items = []
-    for i, it in enumerate(findings[:60]):
+    for i, it in enumerate(findings):
         src = ""
         try:
             fp = (base / it["file"]) if not Path(it["file"]).is_absolute() else Path(it["file"])
@@ -401,35 +543,47 @@ async def _self_critique(config, findings: list[dict], target: str, base,
                 src = lines[ln - 1].strip()[:200]
         except OSError:
             pass
-        items.append({"i": i, "loc": f"{it['file']}:{it.get('line')}",
+        items.append({"i": i, "loc": _loc(it),
                       "class": it.get("class"), "claim": it.get("detail"), "src": src})
-    user = "Findings to judge:\n```json\n" + json.dumps(items, indent=0) + "\n```"
-    from agent.core.llm_retry import call_role_with_failover
-    resp, _name, _entry = await call_role_with_failover(
-        config, "review",
-        messages=[{"role": "system", "content": _CRITIQUE_SYSTEM},
-                  {"role": "user", "content": user}],
-        max_tokens=1200, temperature=0.1,
-        metrics_role="security-critique",
-        local_only=local_only,
-    )
-    raw = (resp.choices[0].message.content or "") if resp.choices else ""
-    out = {}
-    for v in _parse(raw):
-        if isinstance(v, dict) and "i" in v:
-            out[v["i"]] = v
-    return out
+    out: dict = {}
+    problem = ""
+    for start in range(0, len(items), _CRITIQUE_BATCH):
+        batch = items[start:start + _CRITIQUE_BATCH]
+        user = "Findings to judge:\n```json\n" + json.dumps(batch, indent=0) + "\n```"
+        try:
+            resp, _name, _entry = await call_role_with_failover(
+                config, "review",
+                messages=[{"role": "system", "content": _CRITIQUE_SYSTEM},
+                          {"role": "user", "content": user}],
+                max_tokens=1200, temperature=0.1,
+                metrics_role="security-critique",
+                local_only=local_only,
+            )
+        except Exception as e:  # noqa: BLE001 - optional pass, never abort
+            problem = f"{type(e).__name__}: {e}"
+            continue
+        verdicts, bad = _read_answer(resp, "i")
+        problem = bad or problem
+        for v in verdicts:
+            i = _number(v.get("i"))
+            if i is not None and start <= i < start + len(batch):
+                out[i] = v
+    return out, problem
 
 
-async def review(config, target: str, *, incremental: bool = False, on_progress=None,
-                 mode: str = "normal", hot_samples: int | None = None) -> str:
+async def review(config, target: str, **kw) -> str:
     """Deep-read audit of *target* (file or dir). Returns Markdown. Never raises.
 
-    incremental: review only files new or modified since the last review (state in
+    incremental: read only what no model has read since it last changed (state in
     .agent/security/review_state.json). on_progress(msg): optional per-window callback.
     """
+    return (await _review(config, target, **kw))[0]
+
+
+async def _review(config, target: str, *, incremental: bool = False, on_progress=None,
+                  mode: str = "normal", hot_samples: int | None = None) -> tuple[str, list[dict]]:
+    """(Markdown, findings) — see review()."""
     import asyncio
-    import time as _time
     from contextlib import asynccontextmanager
     from agent.config import make_registry
     from agent.security import airgap
@@ -454,54 +608,36 @@ async def review(config, target: str, *, incremental: bool = False, on_progress=
     try:
         entry = make_registry(config).role("review")
     except Exception as e:  # noqa: BLE001
-        return f"(review unavailable: {e})"
+        return f"(review unavailable: {e})", []
     airgapped = airgap.is_enabled(config)
     if airgapped and not airgap.is_local_url(entry.base_url):
-        return "# air-gap: refused — LLM endpoint is non-local"
+        return "# air-gap: refused — LLM endpoint is non-local", []
     try:
         from agent.core.model_status import provider_label as _plabel
         _ep = _plabel(entry.base_url)
     except Exception:  # noqa: BLE001
         _ep = None
 
-    files = _select_files(target)
+    plan = _plan(config, target, incremental)
+    files = plan.files
+    if not files and not plan.skipped:
+        return f"No source files under {target} (exts: {', '.join(sorted(_SRC_EXTS))}).", []
+    if not files and not incremental:
+        return f"Nothing to read under {target}: {plan.skipped} source file(s), all blank.", []
     if not files:
-        return f"No source files under {target} (exts: {', '.join(sorted(_SRC_EXTS))})."
-
-    state = _load_state(config) if incremental else {}
-    if incremental:
-        fresh = []
-        for f in files:
-            try:
-                mt = int(f.stat().st_mtime)
-            except OSError:
-                continue
-            if state.get(str(f.resolve()), {}).get("mtime", -1) < mt:
-                fresh.append(f)
-        skipped = len(files) - len(fresh)
-        files = fresh
-        if not files:
-            return (f"Incremental review: all {skipped} source file(s) already reviewed "
-                    f"since last run. Nothing changed. (Use `/security review .` to force.)")
-
-    # Plan total windows (capped) for an honest w/W denominator.
-    file_windows = {f: _file_windows(config, f) for f in files}
-    planned = min(sum(len(w) for w in file_windows.values()), _MAX_WINDOWS)
+        return (f"Incremental review: all {plan.skipped} source file(s) already reviewed "
+                f"since last run. Nothing changed. (Use `/security review .` to force.)"), []
 
     root = Path(target)
     base = root if root.is_dir() else root.parent
 
-    # Flatten to a task list (capped), then review windows concurrently with a
-    # bounded pool — a local model serves a few requests at once, so this is much
-    # faster than strictly sequential calls without overwhelming the endpoint.
-    tasks = []  # (file, rel, base_line, chunk)
-    for f in files:
-        rel = str(f.relative_to(base)) if base in f.parents or base == f.parent else str(f)
-        for bl, chunk in file_windows.get(f, []):
-            tasks.append((f, rel, bl, chunk))
-    truncated = len(tasks) > _MAX_WINDOWS
-    tasks = tasks[:_MAX_WINDOWS]
-    planned = len(tasks)
+    def _rel(f: Path) -> str:
+        return str(f.relative_to(base)) if base in f.parents else str(f)
+
+    # Windows are reviewed concurrently with a bounded pool — a local model
+    # serves a few requests at once, so this is much faster than strictly
+    # sequential calls without overwhelming the endpoint.
+    planned = len(plan.tasks)
 
     # Carry forward learned lessons (self-evolution): inject the trusted KB into
     # the review system prompt so the model applies what it has learned.
@@ -524,24 +660,31 @@ async def review(config, target: str, *, incremental: bool = False, on_progress=
     sem = asyncio.Semaphore(_CONCURRENCY)
     done = {"n": 0}
 
-    async def _do(task):
-        f, rel, bl, chunk = task
+    async def _do(task) -> tuple[list[dict], str]:
+        f, bl, chunk = task
         async with sem:
             done["n"] += 1
-            _emit(f"[{done['n']}/{planned}] {rel}:{bl}  ({len(findings)} issue(s) so far)")
+            _emit(f"[{done['n']}/{planned}] {_rel(f)}:{bl}  ({len(findings)} issue(s) so far)")
             try:
                 async with _track("sec", _ep):
-                    return await _review_window(
-                        config, rel, bl, chunk, symbols,
+                    found, problem = await _review_window(
+                        config, _rel(f), bl, chunk, symbols,
                         samples=samples, base_temp=base_temp, system=sys_prompt,
                         local_only=airgapped)
-            except Exception:  # noqa: BLE001 - one bad window must not abort the run
-                return []
+            except Exception as e:  # noqa: BLE001 - one bad window must not abort the run
+                return [], f"{type(e).__name__}: {e}"
+            findings.extend(found)
+            return found, problem
 
     filtered: list[dict] = []
-    results = await asyncio.gather(*[_do(t) for t in tasks])
-    for r in results:
-        findings += r
+    results = await asyncio.gather(*[_do(t) for t in plan.tasks])
+    problems = [f"{_rel(f)}: cannot be opened" for f in plan.unreadable]
+    read: dict[Path, set[str]] = {}
+    for (f, bl, chunk), (_found, problem) in zip(plan.tasks, results):
+        if problem:
+            problems.append(f"{_rel(f)}:{bl}: {_cell(problem)[:200]}")
+        else:
+            read.setdefault(f, set()).add(_window_id(bl, chunk))
     uniq = _dedupe_sort(findings)
     if mode == "ensemble":
         # Confidence from cross-sample agreement; a finding seen in every
@@ -552,42 +695,32 @@ async def review(config, target: str, *, incremental: bool = False, on_progress=
     # Cold-judge pass: a low-temperature model critiques the (hot, high-recall)
     # findings to drop likely false positives. Kept findings get a confidence;
     # dropped ones move to a separate section, not deleted.
+    judge_problem = ""
     if uniq and _SELF_CRITIQUE and judge:
         _emit(f"self-critique pass over {len(uniq)} finding(s)…")
-        try:
-            async with _track("sec", _ep):
-                verdicts = await _self_critique(config, uniq, target, base, local_only=airgapped)
-            kept = []
-            for i, it in enumerate(uniq):
-                v = verdicts.get(i, {})
-                it["confidence"] = v.get("confidence", "unrated")
-                if v.get("verdict") == "drop":
-                    it["dropped_reason"] = v.get("reason", "")[:200]
-                    filtered.append(it)
-                else:
-                    kept.append(it)
-            uniq = kept
-        except Exception:  # noqa: BLE001 - critique optional, never abort
-            pass
+        async with _track("sec", _ep):
+            verdicts, judge_problem = await _self_critique(
+                config, uniq, base, local_only=airgapped)
+        kept = []
+        for i, it in enumerate(uniq):
+            v = verdicts.get(i, {})
+            it["confidence"] = _cell(v.get("confidence") or "unrated")
+            if v.get("verdict") == "drop":
+                it["dropped_reason"] = _cell(v.get("reason") or "")[:200]
+                filtered.append(it)
+            else:
+                kept.append(it)
+        uniq = kept
 
-    # Mark every attempted file reviewed (mtime now) so incremental skips it next time.
-    files_done = len({t[0] for t in tasks})
-    state_now = _load_state(config)
-    for f in {t[0] for t in tasks}:
-        try:
-            state_now[str(f.resolve())] = {
-                "mtime": int(f.stat().st_mtime),
-                "reviewed_at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()),
-            }
-        except OSError:
-            pass
-    _save_state(config, state_now)
+    _save_state(config, plan, read)
 
     # Persist + diff against the previous review (full runs only; incremental
     # sees a subset so its diff would be misleading).
     delta = ""
     if not incremental:
-        n_new, n_fixed = _persist_findings(config, str(Path(target).resolve()), uniq)
+        unread = {_rel(f) for f in files
+                  if f not in plan.windows or not read.get(f, set()) >= set(plan.windows[f])}
+        n_new, n_fixed = _persist_findings(config, str(root.resolve()), uniq, unread)
         if n_new or n_fixed:
             delta = f"  (since last review: +{n_new} new, -{n_fixed} fixed/gone)"
 
@@ -595,8 +728,9 @@ async def review(config, target: str, *, incremental: bool = False, on_progress=
                  "ensemble": "  [ensemble: agreement confidence]"}.get(mode, "")
     lines_out = [
         f"# LLM vulnerability review — {Path(target).resolve()}{mode_note}",
-        f"- files reviewed: {files_done}/{len(files)}  windows: {planned}"
-        + ("  (window cap hit — not all code seen)" if truncated else ""),
+        f"- files reviewed: {len(read)}/{len(files)}  windows: {planned}"
+        + ("  (window cap hit — not all code seen; `/security review` without "
+           "arguments continues)" if plan.truncated else ""),
         f"- reported issues: {len(uniq)}{delta}"
         + (f"  ({len(filtered)} dropped by self-critique)" if filtered else ""),
         "",
@@ -606,14 +740,27 @@ async def review(config, target: str, *, incremental: bool = False, on_progress=
         "replace it.",
         "",
     ]
+    if problems:
+        lines_out += [f"**Not read: {len(problems)} part(s) of the code.** No model answer "
+                      "that could be used:"]
+        lines_out += [f"- {p}" for p in problems[:5]]
+        lines_out += [f"- … and {len(problems) - 5} more"] if len(problems) > 5 else []
+        lines_out.append("")
+    if judge_problem:
+        lines_out += [f"_Self-critique incomplete ({_cell(judge_problem)[:200]}): findings "
+                      "marked `unrated` were not judged._", ""]
     if not uniq and not filtered:
-        lines_out.append("No vulnerabilities reported by the model (NOT proof of safety).")
-        return "\n".join(lines_out)
+        if problems and not read:
+            lines_out.append("No result: the model has read none of the code.")
+        elif problems:
+            lines_out.append("Nothing reported in the parts that were read (NOT proof of safety).")
+        else:
+            lines_out.append("No vulnerabilities reported by the model (NOT proof of safety).")
+        return "\n".join(lines_out), uniq
     if uniq:
         lines_out += ["| sev | conf | class | location | detail |", "|---|---|---|---|---|"]
         for it in uniq:
-            loc = f"{it['file']}:{it['line']}"
-            detail = it["detail"].replace("|", "/").replace("\n", " ")
+            loc, detail = _cell(_loc(it)), _cell(it["detail"])
             lines_out.append(f"| {it['severity']} | {it.get('confidence', '—')} | "
                              f"{it['class']} | {loc} | {detail} |")
     else:
@@ -622,10 +769,9 @@ async def review(config, target: str, *, incremental: bool = False, on_progress=
         lines_out += ["", f"<details><summary>{len(filtered)} dropped by self-critique "
                       "(likely false positives)</summary>", ""]
         for it in filtered:
-            loc = f"{it['file']}:{it['line']}"
-            lines_out.append(f"- {loc} {it['class']} — {it.get('dropped_reason', '')}")
+            lines_out.append(f"- {_loc(it)} {it['class']} — {it.get('dropped_reason', '')}")
         lines_out += ["", "</details>"]
-    return "\n".join(lines_out)
+    return "\n".join(lines_out), uniq
 
 
 _CONFIRM_CAP = 10
@@ -640,6 +786,10 @@ def _confirm_findings(config, target: str, findings: list[dict], on_progress=Non
     """
     from agent.security import verify, secaudit
 
+    if not verify.may_save_poc():
+        return "\n_(auto-confirm skipped: " + verify.POC_NOT_SAVED + ")_"
+    if not Path(target).is_dir():       # findings name files relative to a directory
+        target = str(Path(target).parent)
     subset = findings[:_CONFIRM_CAP]
     reproduced, other = [], []
     for i, it in enumerate(subset):
@@ -651,8 +801,9 @@ def _confirm_findings(config, target: str, findings: list[dict], on_progress=Non
         if on_progress:
             on_progress(f"confirming {i + 1}/{len(subset)}: {f.path}:{f.line}")
         code = verify._generate_sync(config, f, target)
-        if not code or code.startswith("# air-gap"):
-            other.append((it, "inconclusive (no PoC)", None))
+        if not code or code.startswith(verify.NO_POC):
+            why = _cell(code.lstrip("# "))[:200] if code else "empty answer"
+            other.append((it, f"inconclusive (no PoC: {why})", None))
             continue
         d = verify.poc_dir(config)
         d.mkdir(parents=True, exist_ok=True)
@@ -721,53 +872,62 @@ def _resolve_target(config, arg: str):
     return p, None
 
 
+@dataclass
+class _Command:
+    verb: str = "review"            # review | confirm | history | clear
+    path: str = ""
+    mode: str = "normal"
+    hot_samples: int | None = None
+    incremental: bool = False
+
+
+def _parse_command(arg: str) -> _Command:
+    """Arguments of `/security review`."""
+    arg = arg.strip()
+    head, _, rest = arg.partition(" ")
+    head, rest = head.lower(), rest.strip()
+    if arg.lower() in ("clear", "history"):
+        return _Command(verb=arg.lower())
+    if head == "confirm":
+        return _Command(verb="confirm", path=rest)
+    if head == "ensemble":
+        return _Command(path=rest, mode="ensemble")
+    if head in ("deep", "hot"):
+        # Optional inline sample count: "deep 8 [path]".
+        first, _, after = rest.partition(" ")
+        if first.isdigit():
+            return _Command(path=after.strip(), mode="deep", hot_samples=int(first))
+        return _Command(path=rest, mode="deep")
+    return _Command(path=arg, incremental=arg == "")
+
+
 def run_review_command(config, arg: str, on_progress=None) -> str:
     """Sync handler for `/security review [<path>]` (safe from a running event loop).
 
-    No arg → incremental review of the project (only files changed since last run).
+    No arg → incremental review of the project (only code not read since it changed).
     '.' or a path → full review of that location (confined to granted paths).
     """
     import asyncio
 
-    _a = arg.strip()
-    if _a.lower() == "clear":
+    cmd = _parse_command(arg)
+    if cmd.verb == "clear":
         return clear_history(config)
-    _first = _a.lower().split()[:1]
-    if _first and _first[0] in ("ensemble", "deep", "hot"):
-        kw = _first[0]
-        mode = "ensemble" if kw == "ensemble" else "deep"
-        rest = _a[len(kw):].strip()
-        # Optional inline sample count for deep: "deep 8 [path]".
-        hot = None
-        parts = rest.split()
-        if mode == "deep" and parts and parts[0].isdigit():
-            hot = int(parts[0])
-            rest = rest[len(parts[0]):].strip()
-        target, err = _resolve_target(config, rest)
-        if err:
-            return f"Error: {err}"
-        return asyncio.run(review(config, str(target), incremental=False,
-                                  on_progress=on_progress, mode=mode, hot_samples=hot))
-    if _a.lower().split()[:1] == ["confirm"]:
-        rest = _a[len("confirm"):].strip()
-        target, err = _resolve_target(config, rest)
-        if err:
-            return f"Error: {err}"
-        md = asyncio.run(review(config, str(target), incremental=False, on_progress=on_progress))
-        findings = _load_latest(config)
-        if not findings:
-            return md + "\n\n_(no findings to confirm)_"
-        return md + "\n" + _confirm_findings(config, str(target), findings, on_progress)
-    if _a.lower() == "history":
+    if cmd.verb == "history":
         d = _history_dir(config)
-        runs = sorted(d.glob("review-*.json")) if d.is_dir() else []
+        runs = sorted(d.glob("review-*.json*")) if d.is_dir() else []
         if not runs:
             return "No review history. Run /security review first."
         return "Review history:\n" + "\n".join(f"  {r.name}" for r in runs) + \
                f"\n({len(runs)} run(s); /security review clear to wipe)"
 
-    incremental = _a == ""
-    target, err = _resolve_target(config, arg)
+    target, err = _resolve_target(config, cmd.path)
     if err:
         return f"Error: {err}"
-    return asyncio.run(review(config, str(target), incremental=incremental, on_progress=on_progress))
+    md, findings = asyncio.run(_review(
+        config, str(target), incremental=cmd.incremental, on_progress=on_progress,
+        mode=cmd.mode, hot_samples=cmd.hot_samples))
+    if cmd.verb != "confirm":
+        return md
+    if not findings:
+        return md + "\n\n_(no findings to confirm)_"
+    return md + "\n" + _confirm_findings(config, str(target), findings, on_progress)

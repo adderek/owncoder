@@ -71,6 +71,17 @@ def _excerpt(target: str, rel_path: str, line: int | None, ctx: int = 15) -> str
     return "\n".join(f"{i+1}: {lines[i]}" for i in range(lo, hi))
 
 
+#: How _generate reports that there is no test to run.
+NO_POC = ("# air-gap", "# verify generation failed")
+
+POC_NOT_SAVED = "a PoC test is a plain file, and this session is off the record"
+
+
+def may_save_poc() -> bool:
+    from agent.security import vault
+    return vault.persist_allowed() and not vault.encrypting()
+
+
 def _strip_fences(code: str) -> str:
     code = code.strip()
     if code.startswith("```"):
@@ -149,6 +160,8 @@ def _classify(rc: int) -> str:
 
 
 def verify_finding(config, target: str, index: int) -> str:
+    if not may_save_poc():
+        return f"Not verified: {POC_NOT_SAVED}."
     res = secaudit.scan(target)
     if not res.findings:
         return "No findings to verify. Run /security scan first."
@@ -157,7 +170,7 @@ def verify_finding(config, target: str, index: int) -> str:
     f = res.findings[index]
 
     code = _generate_sync(config, f, target)
-    if not code or code.startswith("# air-gap") or code.startswith("# verify generation failed"):
+    if not code or code.startswith(NO_POC):
         return code or "(PoC generation returned empty)"
 
     d = poc_dir(config)

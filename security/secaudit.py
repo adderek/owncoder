@@ -659,14 +659,15 @@ def _security_start_banner(config, parts: list[str]) -> str:
     Returns '' for subcommands that are already fast / interactive.
     """
     sub = parts[0].lower() if parts else ""
-    workdir = getattr(getattr(config, "tools", None), "working_dir", ".") or "."
-    target = parts[1] if len(parts) > 1 else workdir
     if sub == "review":
         try:
-            from agent.security.review import estimate
-            nfiles, nwin = estimate(config, target)
+            from agent.security.review import estimate_command
+            counted = estimate_command(config, " ".join(parts[1:]))
         except Exception:  # noqa: BLE001
-            nfiles = nwin = 0
+            counted = (0, 0)
+        if counted is None:
+            return ""
+        nfiles, nwin = counted
         return (f"⏳ LLM review starting: reading {nfiles} source file(s) in ~{nwin} "
                 f"window(s), one model call each. This can take a while…")
     if sub == "triage":
