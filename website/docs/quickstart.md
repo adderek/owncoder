@@ -97,4 +97,6 @@ agent sessions --list       # saved sessions
 agent --help                # everything else
 ```
 
+`agent commit`, `agent exec`, `agent cron` and `agent embed --start` exit non-zero when nothing was done.
+
 Next: [Configuration](configuration.md).

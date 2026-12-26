@@ -37,7 +37,7 @@ index_text_files = true   # also .md, .toml, Makefile, other text files
 Commands:
 
 ```sh
-agent index --update        # re-index changed files
+agent index --update        # re-index changed files, and files split by an older version
 agent index --stats         # coverage and sizes
 agent index --check [--fix] # consistency report, repair what needs no embedder
 agent index --reembed       # re-apply embeddings after switching model

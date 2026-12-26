@@ -105,7 +105,8 @@ agent and routes it through a quarantined subagent.
 
 ## Environment variables
 
-Environment values beat every file. Booleans accept `1`, `true`, `yes`.
+Environment values beat every file. Booleans accept `1`, `true`, `yes`, `on` and
+`0`, `false`, `no`, `off`. Any other word is reported and the value stays as it was.
 
 | Variable | Sets |
 |---|---|
