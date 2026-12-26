@@ -151,3 +151,22 @@ def test_broker_status_lines(tmp_path):
     assert "notify on" in s and "display" in s
     cfg.notify.enabled = False
     assert "notify off" in broker.status()
+
+
+@pytest.mark.parametrize("on_timeout, expires", [("continue", True), ("wait", False)])
+async def test_expires_at_is_wall_clock_and_only_when_the_question_expires(tmp_path, on_timeout, expires):
+    """It went out as loop.time() (monotonic), which a phone reads as a date in 1970."""
+    import time
+    cfg, _ = _config(tmp_path, timeout=30)
+    cfg.notify.on_timeout = on_timeout
+    broker = NotifyBroker(cfg)
+    question = Question(kind="ask_user", text="go?")
+    task = asyncio.ensure_future(broker.ask(question))
+    await asyncio.sleep(0)
+    assert question.id in broker._pending
+    broker.submit_answer(Answer(question_id=question.id, text="yes"))
+    await task
+    if expires:
+        assert abs(question.expires_at - time.time() - 30) < 10
+    else:
+        assert question.expires_at == 0

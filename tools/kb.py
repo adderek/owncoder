@@ -194,10 +194,10 @@ def kb_search(query: str, kind: str | None = None, scope: str | None = None, lim
         results = [
             {
                 "id": n.id,
-                "name": n.inferred_name_base,
+                "name": n.name,
                 "kind": n.dims.get("kind", ""),
                 "scope": n.dims.get("scope", ""),
-                "snippet": (n.description_base or "")[:120],
+                "snippet": (n.description or "")[:120],
             }
             for n in nodes
         ]
@@ -229,9 +229,9 @@ def kb_get(ref: str) -> str:
         return json.dumps({
             **({"also_matched": extra["also_matched"]} if "also_matched" in extra else {}),
             "id": node.id,
-            "name": node.inferred_name_base,
+            "name": node.name,
             "dims": node.dims,
-            "description": node.description_base,
+            "description": node.description,
             "completeness": node.completeness,
             "data_grade": node.data_grade,
             "priority": node.priority,
@@ -277,11 +277,11 @@ def kb_deps(node_id: str, kind: str = "calls", depth: int = 1) -> str:
         return json.dumps({
             **extra,
             "direct": [
-                {"id": n.id, "name": n.inferred_name_base, "edge_kind": e.kind}
+                {"id": n.id, "name": n.name, "edge_kind": e.kind}
                 for e, n in result.direct
             ],
             "inherited": [
-                {"id": n.id, "name": n.inferred_name_base, "edge_kind": e.kind}
+                {"id": n.id, "name": n.name, "edge_kind": e.kind}
                 for e, n in result.inherited
             ],
         }, ensure_ascii=False)
@@ -322,11 +322,11 @@ def kb_callers(node_id: str, kind: str = "calls", depth: int = 1) -> str:
         return json.dumps({
             **extra,
             "direct": [
-                {"id": n.id, "name": n.inferred_name_base, "edge_kind": e.kind}
+                {"id": n.id, "name": n.name, "edge_kind": e.kind}
                 for e, n in result.direct
             ],
             "inherited": [
-                {"id": n.id, "name": n.inferred_name_base, "edge_kind": e.kind}
+                {"id": n.id, "name": n.name, "edge_kind": e.kind}
                 for e, n in result.inherited
             ],
         }, ensure_ascii=False)
@@ -396,7 +396,10 @@ def kb_propose_description(node_id: str, text: str) -> str:
         return json.dumps({"error": "off-the-record session: KB not written"})
     try:
         corpus = _get_corpus()
-        corpus.propose_description(node_id, text)
-        return json.dumps({"ok": True, "node_id": node_id})
+        resolved, extra = _one(corpus, node_id)
+        if resolved is None:
+            return json.dumps(extra)
+        corpus.propose_description(resolved, text)
+        return json.dumps({"ok": True, "node_id": resolved, **extra}, ensure_ascii=False)
     except Exception as exc:
         return json.dumps({"error": str(exc)})

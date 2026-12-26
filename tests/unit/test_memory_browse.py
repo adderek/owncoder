@@ -456,6 +456,7 @@ class TestKB:
         d = browse.item(kb_config, "kb", items[0]["id"])
         assert d["title"] and "error" not in d
         assert "completeness" in d["meta"]
+        assert "Locator(" not in d["body"] and "symbol: " in d["body"]
 
     def test_search_narrows_the_corpus(self, kb_config):
         all_items = browse.browse(kb_config, "kb")["items"]

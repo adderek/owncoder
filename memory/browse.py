@@ -635,8 +635,8 @@ def _kb_get(config: "Config", item_id: str) -> dict:
         node = corpus.get(item_id)
         if node is None:
             return {"error": "not found"}
-        locs = [f"{l.path}:{l.start_line}" if getattr(l, "start_line", None)
-                else getattr(l, "path", str(l)) for l in (node.locators or [])]
+        locs = [f"{l.scheme}: {l.value}" + (f" ({l.template})" if l.template else "")
+                for l in (node.locators or [])]
         body = _kb_description(node) or "(no description)"
         if locs:
             body += "\n\nLocations:\n" + "\n".join("  " + s for s in locs)

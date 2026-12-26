@@ -108,3 +108,12 @@ def test_kb_propose_description(kb_tools):
     result = json.loads(kb_tools.kb_propose_description(ID_LOGIN, "Handles POST /auth/login."))
     assert result.get("ok") is True
     assert result["node_id"] == ID_LOGIN
+
+
+def test_kb_propose_description_by_name_is_stored_and_shown(kb_tools):
+    """The tool says it takes a symbol name; it used to answer ok and store nothing."""
+    result = json.loads(kb_tools.kb_propose_description("login_handler", "Checks the zebra token."))
+    assert result["node_id"] == ID_LOGIN
+    assert json.loads(kb_tools.kb_get("login_handler"))["description"] == "Checks the zebra token."
+    assert json.loads(kb_tools.kb_search("zebra"))["count"] == 1
+    assert "error" in json.loads(kb_tools.kb_propose_description("no_such_symbol", "x"))

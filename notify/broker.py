@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING
 
 from agent.notify.channels import build_channel
@@ -134,8 +135,9 @@ class NotifyBroker:
             return None
         cfg = self._cfg
         loop = asyncio.get_running_loop()
-        if cfg.answer_timeout_s > 0:
-            question.expires_at = loop.time() + cfg.answer_timeout_s
+        # Wall clock: another machine reads it. Only when the question does expire.
+        if cfg.answer_timeout_s > 0 and cfg.on_timeout != "wait":
+            question.expires_at = time.time() + cfg.answer_timeout_s
         future: asyncio.Future = loop.create_future()
         self._pending[question.id] = (question, future)
         try:
