@@ -91,18 +91,10 @@ def usage_ranked_paths(config: "Config", max_lines: int = 20000) -> list[str]:
     import collections
     import json
     audit = Path(config.tools.working_dir) / config.tools.agent_dir / "audit.jsonl"
-    if not audit.exists():
-        return []
+    from agent.security import vault
     root = Path(config.tools.working_dir).resolve()
     counts: collections.Counter[str] = collections.Counter()
-    try:
-        with audit.open("rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            fh.seek(max(0, fh.tell() - max_lines * 400))
-            lines = fh.read().decode("utf-8", "replace").splitlines()[-max_lines:]
-    except OSError:
-        return []
-    for line in lines:
+    for line in vault.tail_lines(audit, max_lines * 400)[-max_lines:]:
         if '"tool"' not in line:
             continue
         try:

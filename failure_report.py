@@ -88,8 +88,13 @@ def report(kind: str, details: dict, config: Any = None,
 
     *session_id* overrides the ambient session (see ``current_session_id``);
     callers that hold the agent instance should pass it explicitly.
+
+    Off the record nothing is written; vault mode seals the report.
     """
     try:
+        from agent.security import vault
+        if not vault.persist_allowed():
+            return None
         d = _failure_dir(config)
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%f")[:-3]
         tool = str(details.get("tool") or details.get("tool_name") or "")
@@ -123,9 +128,9 @@ def report(kind: str, details: dict, config: Any = None,
                 pass
             return text
 
-        path.write_text(
+        vault.write_text(
+            path,
             _maybe_redact(json.dumps(payload, ensure_ascii=False, indent=2, default=str)),
-            encoding="utf-8",
         )
 
         brief = {
@@ -137,8 +142,9 @@ def report(kind: str, details: dict, config: Any = None,
             "error": str(details.get("error", ""))[:200],
             "file": path.name,
         }
-        with (d / "index.jsonl").open("a", encoding="utf-8") as f:
-            f.write(_maybe_redact(json.dumps(brief, ensure_ascii=False, default=str)) + "\n")
+        vault.append_line(
+            d / "index.jsonl",
+            _maybe_redact(json.dumps(brief, ensure_ascii=False, default=str)))
         return path
     except Exception:
         logger.exception("failure_report.report failed (kind=%s)", kind)

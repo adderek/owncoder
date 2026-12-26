@@ -4,7 +4,8 @@ A Plan captures the agent's intended work for a single user goal, broken into
 atomic Steps. Each Step carries its own tests (descriptions; red-green driven
 implementation is enforced by the execution loop, not stored here) and status.
 
-Persistence is one JSON file per plan: `.agent/plans/{plan_id}.json`.
+Persistence is one JSON file per plan: `.agent/plans/{plan_id}.json`. In an
+incognito or private session, and in a locked vault, plans live in memory only.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent._atomic import write_text_atomic
+from agent.security import vault
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,10 @@ STEP_STATUSES = ("pending", "in_progress", "completed", "failed", "skipped", "bl
 
 
 _plans_dir: Path | None = None
+
+# Plans saved while nothing may be written: file they would have -> (JSON, time).
+# Newer than the file on disk, if there is one.
+_unwritten: dict[Path, tuple[str, float]] = {}
 
 
 def configure(working_dir: str, agent_dir: str = ".agent") -> None:
@@ -200,44 +205,66 @@ def create_plan(
 
 def save_plan(plan: Plan) -> Path:
     plan.updated_at = time.time()
-    d = _get_plans_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    path = d / f"{plan.id}.json"
-    write_text_atomic(path, json.dumps(plan.to_dict(), indent=2, ensure_ascii=False))
+    path = _get_plans_dir() / f"{plan.id}.json"
+    text = json.dumps(plan.to_dict(), indent=2, ensure_ascii=False)
+    if vault.write_text(path, text):
+        _unwritten.pop(path, None)
+    else:
+        _unwritten[path] = (text, plan.updated_at)
     return path
 
 
-def load_plan(plan_id: str) -> Plan | None:
-    path = _get_plans_dir() / f"{plan_id}.json"
-    if not path.exists():
+def save_escalation(plan_id: str, step_id: str, doc: str) -> Path | None:
+    """Write the hand-over document of a blocked step beside its plan. None when
+    nothing may be written; the caller then shows the text instead."""
+    path = _get_plans_dir() / f"{plan_id}_{step_id.replace('/', '_')}_escalation.md"
+    return path if vault.write_text(path, doc) else None
+
+
+def _read(path: Path) -> Plan | None:
+    """The plan at *path*, or None if it is absent, sealed without a key or damaged."""
+    if path in _unwritten:
+        text = _unwritten[path][0]
+    elif not vault.can_read(path):
         return None
+    else:
+        text = None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return Plan.from_dict(data)
+        if text is None:
+            text = vault.read_text(path)
+        return None if text is None else Plan.from_dict(json.loads(text))
     except Exception as exc:
         logger.warning("plan file unreadable: %s (%s)", path, exc)
         return None
 
 
+def _mtime(path: Path) -> float:
+    if path in _unwritten:
+        return _unwritten[path][1]
+    for p in (path, vault.sealed_path(path)):
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            continue
+    return 0.0
+
+
+def load_plan(plan_id: str) -> Plan | None:
+    return _read(_get_plans_dir() / f"{plan_id}.json")
+
+
 def list_plans() -> list[Plan]:
     d = _get_plans_dir()
-    if not d.exists():
-        return []
-    out: list[Plan] = []
-    for p in sorted(d.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
-        try:
-            out.append(Plan.from_dict(json.loads(p.read_text(encoding="utf-8"))))
-        except Exception as exc:
-            logger.warning("plan file unreadable: %s (%s)", p, exc)
-    return out
+    paths = set(vault.glob(d, "*.json")) | {p for p in _unwritten if p.parent == d}
+    plans = (_read(p) for p in sorted(paths, key=_mtime, reverse=True))
+    return [p for p in plans if p is not None]
 
 
 def delete_plan(plan_id: str) -> bool:
     path = _get_plans_dir() / f"{plan_id}.json"
-    if path.exists():
-        path.unlink()
-        return True
-    return False
+    found = _unwritten.pop(path, None) is not None or vault.exists(path)
+    vault.unlink(path)
+    return found
 
 
 def update_step(plan: Plan, step_id: str, **fields) -> Step | None:

@@ -28,6 +28,9 @@ def save(agent_dir: str, uid: str, audio: bytes, fmt: str,
     """Persist one utterance and prune to the newest *max_keep*. Best-effort."""
     if max_keep <= 0 or not audio:
         return
+    from agent.security import vault
+    if not vault.persist_allowed() or vault.encrypting():
+        return      # the tool worker reads these files and has no vault key
     try:
         d = cache_dir(agent_dir)
         d.mkdir(parents=True, exist_ok=True)

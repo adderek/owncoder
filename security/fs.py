@@ -93,6 +93,8 @@ _DEFAULT_WRITE_DENY_GLOBS: list[str] = [
     ".agent/diagnostics/**",    # readable, not forgeable: crash/failure records
     ".agent/audit.jsonl",       # same: the record of what the agent ran
     ".agent/audit.*.jsonl",     # rotated audit logs
+    ".agent/audit.jsonl.enc",   # both, as vault mode writes them
+    ".agent/audit.*.jsonl.enc",
     ".agent/audit/**",
     # Prompt input, like .agent/core.md below: the preamble is read verbatim
     # into every system-prompt build, and a cached compiled prompt is served in

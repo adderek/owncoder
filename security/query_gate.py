@@ -117,17 +117,14 @@ def setup(config) -> None:
 
 def _audit_log_path(session_id: str = "") -> Path:
     agent_dir = Path(_config.tools.agent_dir if _config else ".agent")
-    audit_dir = agent_dir / "audit" / "search"
-    audit_dir.mkdir(parents=True, exist_ok=True)
-    return audit_dir / f"{session_id or 'default'}.jsonl"
+    return agent_dir / "audit" / "search" / f"{session_id or 'default'}.jsonl"
 
 
 def _audit(entry: dict, session_id: str = "") -> None:
     try:
-        path = _audit_log_path(session_id)
+        from agent.security import vault
         entry["ts"] = time.time()
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, default=str) + "\n")
+        vault.append_line(_audit_log_path(session_id), json.dumps(entry, default=str))
     except Exception:
         pass
 

@@ -340,18 +340,13 @@ class Rules:
                 entry["result_type"] = str(type(result).__name__)
 
         try:
+            from agent.security import vault
             log_path = Path(self.audit.path)
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Rotate if over size limit
-            if self.audit.max_size_mb > 0 and log_path.exists():
-                size_mb = log_path.stat().st_size / (1024 * 1024)
-                if size_mb >= self.audit.max_size_mb:
-                    rotated = log_path.with_suffix(f".{int(time.time())}.jsonl")
-                    log_path.rename(rotated)
-
-            with open(log_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            if self.audit.max_size_mb > 0:
+                vault.rotate_if_large(
+                    log_path, log_path.with_suffix(f".{int(time.time())}.jsonl"),
+                    self.audit.max_size_mb * 1024 * 1024)
+            vault.append_line(log_path, json.dumps(entry, ensure_ascii=False))
         except Exception as e:
             logger.debug("Audit log write failed: %s", e)
 

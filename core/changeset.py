@@ -299,13 +299,13 @@ def collect(
 
 
 def _spill(spill_dir: Path, path: str, diff: str) -> str | None:
-    """Write an oversized diff beside the session and return its relative name."""
+    """Write an oversized diff beside the session and return its relative name,
+    or None when it was not written (off the record: the diff is only cut)."""
     from agent.core.checkpoint import sha_text
     name = f"{sha_text(path)[:16]}.diff"
     try:
-        spill_dir.mkdir(parents=True, exist_ok=True)
-        (spill_dir / name).write_text(diff, encoding="utf-8", errors="surrogatepass")
-        return name
+        from agent.security import vault
+        return name if vault.write_text(spill_dir / name, diff, errors="surrogatepass") else None
     except OSError:
         logger.warning("changeset: could not spill diff for %s", path)
         return None
@@ -317,11 +317,8 @@ def load_diff(cs_file: FileChange, spill_dir: "str | Path | None") -> str | None
         return cs_file.diff
     if not (cs_file.diff_ref and spill_dir):
         return None
-    try:
-        return (Path(spill_dir) / cs_file.diff_ref).read_text(
-            encoding="utf-8", errors="surrogatepass")
-    except OSError:
-        return None
+    from agent.security import vault
+    return vault.read_text(Path(spill_dir) / cs_file.diff_ref, errors="surrogatepass")
 
 
 def stored_diff(session_id: str, turn_id: int, path: str) -> dict:

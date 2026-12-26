@@ -8,23 +8,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import policy
+from . import policy, vault
 
 
 _MAX_BYTES = 64 * 1024 * 1024
 
 
 def _audit_path() -> Path:
-    p = policy.get().agent_dir / "audit.jsonl"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    return p
+    return policy.get().agent_dir / "audit.jsonl"
 
 
 def _rotate_if_large(path: Path) -> None:
     try:
-        if path.exists() and path.stat().st_size > _MAX_BYTES:
-            stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
-            path.rename(path.with_suffix(f".{stamp}.jsonl"))
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        vault.rotate_if_large(path, path.with_suffix(f".{stamp}.jsonl"), _MAX_BYTES)
     except OSError:
         pass
 
@@ -38,7 +35,10 @@ def _sha256(b: bytes | str | None) -> str | None:
 
 
 def record(event: str, **fields: Any) -> None:
-    """Append one JSON line to the audit log. Best-effort; never raises."""
+    """Append one JSON line to the audit log. Best-effort; never raises.
+
+    Off the record (incognito, private) nothing is written: a record names the
+    commands and paths of the conversation. Vault mode seals the log."""
     if not policy.is_configured():
         return
     try:
@@ -51,8 +51,7 @@ def record(event: str, **fields: Any) -> None:
         for k in ("stdout_blob", "stderr_blob"):
             if k in rec:
                 rec[k.replace("_blob", "_sha256")] = _sha256(rec.pop(k))
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, default=str) + "\n")
+        vault.append_line(path, json.dumps(rec, default=str))
     except Exception as e:
         # Audit failures must not break the agent.
         import logging

@@ -259,13 +259,8 @@ def _read_session_failures(config: "Config", session_id: str) -> str:
 
 def _read_index_tail(index_path: Path) -> list[dict]:
     """Parse the tail of one index.jsonl, tolerating partial and bad lines."""
-    if not index_path.exists():
-        return []
-    with index_path.open("rb") as fbin:
-        if index_path.stat().st_size > _FAILURES_TAIL_BYTES:
-            fbin.seek(-_FAILURES_TAIL_BYTES, 2)
-            fbin.readline()  # discard partial first line
-        lines_raw = fbin.read().decode("utf-8", errors="replace").splitlines()
+    from agent.security import vault
+    lines_raw = vault.tail_lines(index_path, _FAILURES_TAIL_BYTES)
     out = []
     for line in lines_raw:
         try:

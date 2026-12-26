@@ -14,7 +14,11 @@ Four modes, set once per session and read by every store that writes:
 ``incognito`` used to mean "session.json is not written", while the Q/A log,
 side-logs, facts rounds, memory.db and checkpoint pre-image blobs kept writing
 the same conversation to disk beside it. Every one of those paths now asks this
-module first, which is why the gate lives here and not in each store.
+module first, which is why the gate lives here and not in each store. Audit logs,
+plans, crash records and failure reports ask it too; plans then live in memory.
+
+Still written in every mode, because the user or a tool needs the file: edits to
+the project, files uploaded in the browser UI, scheduled jobs, serial console logs.
 
 Crypto: Argon2id (via ``cryptography``, needs OpenSSL 3.2+) derives a 256-bit
 key from the passphrase; AES-256-GCM seals each file. Two on-disk shapes:
@@ -326,24 +330,35 @@ def _iter_frames(path: Path) -> Iterator[bytes]:
 # Every function is a no-op (write) or a miss (read) when persistence is off, so
 # a caller never has to branch on the mode itself.
 
-def write_text(path: Path | str, text: str) -> bool:
+def write_text(path: Path | str, text: str, errors: str = "strict") -> bool:
     """Write *text* at the logical *path*. Returns whether anything was written."""
     if not persist_allowed():
         return False
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
+    data = text.encode("utf-8", errors)
     if encrypting():
-        _write_private(sealed_path(p), seal_bytes(text.encode("utf-8")))
+        _write_private(sealed_path(p), seal_bytes(data))
         # A previous standard-mode file at the same logical path would still be
         # readable; the sealed copy replaces it rather than shadowing it.
         _unlink_quietly(p)
     else:
-        from agent._atomic import write_text_atomic
-        write_text_atomic(p, text)
+        from agent._atomic import write_bytes_atomic
+        write_bytes_atomic(p, data)
     return True
 
 
-def read_text(path: Path | str) -> str | None:
+def can_read(path: Path | str) -> bool:
+    """Is there a file at the logical *path* that this process can open? False
+    for a sealed one without the key, which read_text() warns about."""
+    p = Path(path)
+    if not sealed_path(p).exists():
+        return p.exists()
+    with _lock:
+        return _key is not None
+
+
+def read_text(path: Path | str, errors: str = "strict") -> str | None:
     """Read the logical *path*, sealed or not. None when absent or unreadable."""
     p = Path(path)
     enc = sealed_path(p)
@@ -351,12 +366,12 @@ def read_text(path: Path | str) -> str | None:
         if locked():
             return None
         try:
-            return open_bytes(enc.read_bytes()).decode("utf-8")
+            return open_bytes(enc.read_bytes()).decode("utf-8", errors)
         except (VaultError, OSError):
             logger.warning("vault: cannot read %s", enc.name)
             return None
     try:
-        return p.read_text(encoding="utf-8")
+        return p.read_text(encoding="utf-8", errors=errors)
     except OSError:
         return None
 
@@ -378,24 +393,85 @@ def read_json(path: Path | str) -> Any | None:
 
 def append_jsonl(path: Path | str, record: Any) -> bool:
     """Append one record to a logical JSONL path."""
+    return append_line(path, json.dumps(record, ensure_ascii=False))
+
+
+# Sealed logs: file -> (frame count, end offset) after our last append. Saves
+# walking every frame of a long log per record; ignored when the size differs.
+_append_lock = threading.Lock()
+_frame_ends: dict[Path, tuple[int, int]] = {}
+
+
+def append_line(path: Path | str, line: str) -> bool:
+    """Append one already serialised record to a logical JSONL path."""
     if not persist_allowed():
         return False
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(record, ensure_ascii=False)
     if encrypting():
         enc = sealed_path(p)
-        if not enc.exists():
-            _write_private(enc, _header_bytes("frames"))
-        index, end = _frames_end(enc)
-        with open(enc, "r+b") as fh:
-            fh.truncate(end)
-            fh.seek(end)
-            fh.write(_seal_frame(index, line.encode("utf-8")))
+        # Tool calls run in parallel threads, and two frames with one index
+        # make the rest of the file unreadable.
+        with _append_lock:
+            if not enc.exists():
+                _write_private(enc, _header_bytes("frames"))
+            index, end = _frame_ends.get(enc, (0, -1))
+            if enc.stat().st_size != end:
+                index, end = _frames_end(enc)
+            frame = _seal_frame(index, line.encode("utf-8"))
+            with open(enc, "r+b") as fh:
+                fh.truncate(end)
+                fh.seek(end)
+                fh.write(frame)
+            _frame_ends[enc] = (index + 1, end + len(frame))
     else:
         with p.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     return True
+
+
+def tail_lines(path: Path | str, max_bytes: int) -> list[str]:
+    """The last whole lines of a logical JSONL path, about *max_bytes* of them.
+
+    Plain lines come first, then the sealed ones if this process has the key: a
+    project used in both modes has both files.
+    """
+    p = Path(path)
+    out: list[str] = []
+    try:
+        with p.open("rb") as fh:
+            if p.stat().st_size > max_bytes:
+                fh.seek(-max_bytes, os.SEEK_END)
+                fh.readline()       # partial first line
+            out = fh.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        pass
+    enc = sealed_path(p)
+    if enc.exists() and can_read(p):
+        sealed: list[str] = []
+        try:
+            for payload in _iter_frames(enc):
+                sealed.append(payload.decode("utf-8", errors="replace"))
+        except (VaultError, OSError):
+            logger.warning("vault: cannot read frames from %s", enc.name)
+        size = 0
+        keep = len(sealed)
+        while keep and size <= max_bytes:
+            keep -= 1
+            size += len(sealed[keep])
+        out += sealed[keep:]
+    return out
+
+
+def rotate_if_large(path: Path | str, rotated: Path | str, max_bytes: float) -> None:
+    """Rename the file the current mode appends to once it passes *max_bytes*."""
+    if not persist_allowed():
+        return
+    src, dst = Path(path), Path(rotated)
+    if encrypting():
+        src, dst = sealed_path(src), sealed_path(dst)
+    if src.exists() and src.stat().st_size >= max_bytes:
+        src.rename(dst)
 
 
 def iter_jsonl(path: Path | str) -> Iterator[Any]:
@@ -445,7 +521,9 @@ def rewrite_jsonl(path: Path | str, records: list) -> bool:
         buf = bytearray(_header_bytes("frames"))
         for i, rec in enumerate(records):
             buf += _seal_frame(i, json.dumps(rec, ensure_ascii=False).encode("utf-8"))
-        _write_private(enc, bytes(buf))
+        with _append_lock:
+            _frame_ends.pop(enc, None)
+            _write_private(enc, bytes(buf))
         _unlink_quietly(p)
     else:
         p.write_text(

@@ -156,14 +156,14 @@ def _log_llm_request(messages: list, tools, config: "Config") -> None:
         dump_note = ""
         if dump_dir is not None:
             try:
-                dump_dir.mkdir(parents=True, exist_ok=True)
+                from agent.security import vault
                 dump_path = dump_dir / f"{h}.json"
-                if not dump_path.exists():
+                if not vault.exists(dump_path):
                     full = json.dumps(
                         {"system": system_parts, "tools": tools or []},
                         sort_keys=True, default=str, indent=1, ensure_ascii=False,
                     )
-                    dump_path.write_text(full, encoding="utf-8")
+                    vault.write_text(dump_path, full)
                 dump_note = f" dump={dump_path}"
             except Exception:
                 logger.debug("llm.preamble dump failed (ignored)", exc_info=True)

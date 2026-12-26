@@ -22,7 +22,6 @@ get ``""`` on any failure and treat it as "no intent line available".
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from typing import TYPE_CHECKING
 
@@ -86,15 +85,10 @@ async def summarize(config: "Config", cs: "Changeset") -> str:
 def _find_a_path(qa_logger: "QALogger", turn_id: int):
     """The A-*.json file for *turn_id*, or None. Scans newest-first since the
     round we care about was just written."""
-    a_dir = qa_logger._get_a_dir()
-    if not a_dir.exists():
-        return None
-    for f in sorted(a_dir.glob("A-*.json"), reverse=True):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if data.get("turn_id") == turn_id:
+    from agent.security import vault
+    for f in reversed(vault.glob(qa_logger._get_a_dir(), "A-*.json")):
+        data = vault.read_json(f)
+        if isinstance(data, dict) and data.get("turn_id") == turn_id:
             return f
     return None
 
@@ -104,12 +98,13 @@ def _patch_prose(qa_logger: "QALogger", turn_id: int, prose: str) -> None:
     if path is None:
         logger.debug("changeset_prose: no A record for turn %s, prose dropped", turn_id)
         return
+    from agent.security import vault
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = vault.read_json(path) or {}
         cs_json = data.get("changeset") or {}
         cs_json["prose"] = prose
         data["changeset"] = cs_json
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        vault.write_json(path, data)
     except (OSError, ValueError) as exc:
         logger.warning("changeset_prose: could not patch %s: %s", path, exc)
 

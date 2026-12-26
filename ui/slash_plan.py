@@ -325,12 +325,11 @@ def _apply_plan(agent, arg: str) -> tuple[bool, str]:
             "See `docs/agent/escalation.md` for escalation guide.",
         ]
         doc = "\n".join(doc_lines)
-        from agent.planning.plan import _get_plans_dir
-        d = _get_plans_dir()
-        d.mkdir(parents=True, exist_ok=True)
-        safe_step = step_id.replace("/", "_")
-        doc_path = d / f"{plan.id}_{safe_step}_escalation.md"
-        doc_path.write_text(doc, encoding="utf-8")
+        from agent.planning.plan import save_escalation
+        doc_path = save_escalation(plan.id, step_id, doc)
+        if doc_path is None:
+            return True, (f"Step {step_id} escalated. Off the record, so nothing "
+                          f"was written:\n\n{doc}")
         return True, f"Step {step_id} escalated. Escalation doc: {doc_path}"
 
     if sub == "brief":

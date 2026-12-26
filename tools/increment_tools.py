@@ -443,7 +443,7 @@ def tool_report_blocking_issue(
 ) -> dict:
     import time as _time
     from agent.planning import load_plan
-    from agent.planning.plan import update_step
+    from agent.planning.plan import save_escalation, update_step
 
     plan = load_plan(plan_id)
     if plan is None:
@@ -498,19 +498,16 @@ def tool_report_blocking_issue(
 
     doc = "\n".join(doc_lines)
 
-    d = _get_plans_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    safe_step = step_id.replace("/", "_")
-    doc_path = d / f"{plan_id}_{safe_step}_escalation.md"
-    doc_path.write_text(doc, encoding="utf-8")
+    doc_path = save_escalation(plan_id, step_id, doc)
+    where = str(doc_path) if doc_path else "not written (this session is off the record), see doc_content"
 
     update_step(plan, step_id, status="blocked", notes=f"Blocked: {issue[:200]}")
 
     return {
         "ok": True,
-        "escalation_doc": str(doc_path),
+        "escalation_doc": str(doc_path) if doc_path else "",
         "doc_content": doc,
-        "message": f"Step {step_id} marked blocked. Escalation doc: {doc_path}",
+        "message": f"Step {step_id} marked blocked. Escalation doc: {where}",
     }
 
 

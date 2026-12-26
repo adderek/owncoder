@@ -20,7 +20,7 @@ import traceback as _tb
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-from agent._atomic import write_text_atomic
+from agent.security import vault
 
 
 RECOVERY_STATUSES = ("pending", "recovered", "ignored", "resolved")
@@ -71,7 +71,9 @@ def record_crash(
     *,
     plan_id: str | None = None,
     last_user_message: str = "",
-) -> Path:
+) -> Path | None:
+    """Save the crash for the next start. None off the record: there is no
+    saved session to go back to, and the record would quote the conversation."""
     rec = CrashRecord(
         session_id=session_id,
         plan_id=plan_id,
@@ -79,8 +81,8 @@ def record_crash(
         traceback="".join(_tb.format_exception(type(exc), exc, exc.__traceback__)),
         exception=f"{type(exc).__name__}: {exc}",
     )
-    d = _get_dir()
-    d.mkdir(parents=True, exist_ok=True)
+    if not vault.persist_allowed():
+        return None
     p = _path_for(session_id)
     text = json.dumps(rec.to_dict(), indent=2, ensure_ascii=False)
     try:
@@ -88,46 +90,41 @@ def record_crash(
         text = redact(text, _recovery_config)
     except Exception:
         pass
-    write_text_atomic(p, text)
+    vault.write_text(p, text)
     return p
 
 
 def scan_pending() -> list[CrashRecord]:
-    d = _get_dir()
-    if not d.exists():
-        return []
     out: list[CrashRecord] = []
-    for p in sorted(d.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+    for p in vault.glob(_get_dir(), "*.json"):
+        if not vault.can_read(p):       # sealed, and this process has no key
+            continue
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            rec = CrashRecord.from_dict(data)
+            rec = CrashRecord.from_dict(vault.read_json(p))
             if rec.status == "pending":
                 out.append(rec)
         except Exception:
             pass
-    return out
+    return sorted(out, key=lambda r: r.crashed_at, reverse=True)
 
 
 def set_status(session_id: str, status: str) -> None:
     if status not in RECOVERY_STATUSES:
         raise ValueError(f"invalid status: {status}")
     p = _path_for(session_id)
-    if not p.exists():
-        return
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
+    data = vault.read_json(p) if vault.can_read(p) else None
+    if not isinstance(data, dict):
         return
     data["status"] = status
     if status == "recovered":
         data["recovered_at"] = time.time()
-    write_text_atomic(p, json.dumps(data, indent=2, ensure_ascii=False))
+    vault.write_json(p, data)
 
 
 def delete(session_id: str) -> bool:
     p = _path_for(session_id)
-    if p.exists():
-        p.unlink()
+    if vault.exists(p):
+        vault.unlink(p)
         return True
     return False
 

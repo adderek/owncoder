@@ -260,12 +260,11 @@ def _log_edit(tool: str, path: str, outcome: str, expect_rev: str | None = None,
         agent_dir = Path(_config.tools.agent_dir) if _config else Path(".agent")
         if not agent_dir.is_absolute():
             agent_dir = _working_dir() / agent_dir
-        agent_dir.mkdir(parents=True, exist_ok=True)
         rec: dict = {"ts": time.time(), "tool": tool, "path": path, "outcome": outcome, **extra}
         for key in ("size_bytes", "lines"):
             if key in stats:
                 rec[key] = stats[key]
-        with (agent_dir / "edit_stats.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec) + "\n")
+        from agent.security import vault
+        vault.append_line(agent_dir / "edit_stats.jsonl", json.dumps(rec))
     except Exception:
         pass

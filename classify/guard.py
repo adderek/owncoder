@@ -143,9 +143,8 @@ def _log(config: "Config", tool: str, args_text: str, verdict: Verdict | None,
         rec["error"] = error
     try:
         path = _agent_dir(config) / "classify" / "verdicts.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+        from agent.security import vault
+        vault.append_line(path, json.dumps(rec, ensure_ascii=False, default=str))
     except OSError:
         logger.debug("classifier: verdict log write failed", exc_info=True)
 

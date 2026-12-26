@@ -68,7 +68,7 @@ With no interactive interface (`agent run`, CI) an `ask` resolves to deny. Manag
 
 ## Private and air-gap modes
 
-- `agent chat --incognito` persists nothing from the session.
+- `agent chat --incognito` keeps no record of the session: no transcript, memory, audit log, plan, crash record or failure report. Plans work but live in memory. Files you or a tool need are still written: project edits, browser uploads, scheduled jobs, serial console logs.
 - `agent chat --private` is incognito plus a hard requirement that every LLM endpoint is local.
 - `agent chat --vault` persists everything encrypted at rest (Argon2id key from a passphrase, AES-256-GCM). Lose the passphrase and the data is gone. `agent vault` reads sealed files back. File names, sizes and times are not hidden.
 - `security.airgap = true` (or `/security airgap on`) makes owncoder's own network features, such as web search, HTTP MCP transports and notify channels, refuse non-local targets. It also flags a non-local LLM endpoint.

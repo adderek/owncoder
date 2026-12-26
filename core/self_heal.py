@@ -65,13 +65,8 @@ def _read_failure_index(config) -> list[dict]:
 
 def _read_index_tail(path: Path) -> list[dict]:
     try:
-        if not path.exists():
-            return []
-        with path.open("rb") as fbin:
-            if path.stat().st_size > _TAIL_BYTES:
-                fbin.seek(-_TAIL_BYTES, 2)
-                fbin.readline()  # discard the partial first line
-            raw = fbin.read().decode("utf-8", errors="replace").splitlines()
+        from agent.security import vault
+        raw = vault.tail_lines(path, _TAIL_BYTES)
     except Exception:
         logger.debug("self_heal: failure index unreadable", exc_info=True)
         return []
