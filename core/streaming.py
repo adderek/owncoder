@@ -12,7 +12,7 @@ import openai
 
 from . import prompt_cache, token_stats, token_watch
 from .prompts import apply_prompt_hints, _log_llm_request, _build_call_kwargs
-from .tool_calls import _FakeToolCall, _args_span, _parse_text_tool_calls, _parse_qwen_function_xml, _parse_agent_exec_xml
+from .tool_calls import _CODE_REGION_RE, _FakeToolCall, _args_span, _parse_text_tool_calls, _parse_qwen_function_xml, _parse_agent_exec_xml
 from .tool_discovery import CORE_TOOLS as _CORE_TOOLS
 
 if TYPE_CHECKING:
@@ -133,12 +133,6 @@ _PSEUDO_TOOL_TAG_RE = re.compile(
 # text itself names <agent_exec> and <tool_name ...>: once such a line is in
 # history the detector can feed itself. The deadloop corpus has
 # `<agent_exec tool="grep_code" ...>` repeated 138 times in one message.
-_CODE_REGION_RE = re.compile(
-    r"```.*?(?:```|\Z)"      # fenced block; tolerate an unterminated one
-    r"|~~~.*?(?:~~~|\Z)"
-    r"|`[^`\n]*`",            # inline code, single line only
-    re.DOTALL,
-)
 _INDENTED_LINE_RE = re.compile(r"^(?:[ ]{4,}|\t)", re.MULTILINE)
 
 

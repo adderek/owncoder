@@ -332,18 +332,21 @@ def flag_identical_repeats(tool_calls, results: list[str],
     this_round: dict[str, str] = {}
     for tc, result in zip(tool_calls, results):
         name = tc.function.name
-        # Shell calls compare on the normalized command: a probe re-spelled with
-        # new quoting/numbers is the same probe when it returns the same thing.
-        sig = (LoopDetector.near_signature(name, tc.function.arguments)
-               or LoopDetector.signature(name, tc.function.arguments))
+        sig = LoopDetector.signature(name, tc.function.arguments)
+        near = LoopDetector.near_signature(name, tc.function.arguments)
         key = _result_key(result)
         this_round[sig] = key
-        if previous.get(sig) == key:
+        if near:
+            this_round[near] = key
+        near_repeat = bool(near) and previous.get(near) == key
+        if previous.get(sig) == key or (near_repeat and _failed(result)):
             repeated.append(name)
+            how = ("the same arguments" if previous.get(sig) == key
+                   else "the same command, spelled differently,")
             out.append(json.dumps({
                 "error": (
-                    f"identical call aborted: {name} was just called with the same "
-                    "arguments and returned the same result. Repeating it cannot give "
+                    f"identical call aborted: {name} was just called with {how} "
+                    "and returned the same result. Repeating it cannot give "
                     "new information. Do something different — change the arguments, "
                     "use another tool, act on the result you already have, or tell the "
                     "user what is blocking you."
@@ -351,9 +354,33 @@ def flag_identical_repeats(tool_calls, results: list[str],
                 "tool": name,
                 "error_type": "IdenticalRepeat",
             }))
+        elif near_repeat:
+            # Differs only in numbers or quoting. A failing one is the same probe
+            # re-spelled (above); one that worked can be `rm part2.txt` after
+            # `rm part1.txt`, and calling that aborted would be false.
+            out.append(_with_note(result, "a near-identical command returned the same result "
+                                          "in the previous round"))
         else:
             out.append(result)
     return out, repeated, this_round
+
+
+def _failed(result: str) -> bool:
+    try:
+        parsed = json.loads(result)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(parsed, dict) and bool(parsed.get("error") or parsed.get("returncode"))
+
+
+def _with_note(result: str, note: str) -> str:
+    try:
+        parsed = json.loads(result)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict):
+        return json.dumps({**parsed, "note": note}) if "note" not in parsed else result
+    return f"{result}\n[{note}]"
 
 
 @contextmanager

@@ -156,6 +156,7 @@ class Agent:
         self.round_peak_tokens: int = 0
         self.last_round_peak_tokens: int = 0
         self._inject_queue: asyncio.Queue = asyncio.Queue()
+        self._turn_seq = 0   # chat() calls started; see _idle_compact_loop
 
         from agent.core.output_store import init_store as _init_output_store
         _init_output_store(config.output_store)
@@ -591,6 +592,15 @@ class Agent:
         """Queue a user message to be injected on the next run_turn iteration."""
         self._inject_queue.put_nowait(text)
 
+    def take_injected(self) -> list[str]:
+        """Injected text no turn has read: sent while idle, or as one was ending."""
+        out: list[str] = []
+        while True:
+            try:
+                out.append(self._inject_queue.get_nowait())
+            except asyncio.QueueEmpty:
+                return out
+
     def cancel_background(self) -> int:
         n = 0
         for t in list(self._pending_bg_tasks):
@@ -613,10 +623,15 @@ class Agent:
 
     async def _idle_compact_loop(self, delay: float) -> None:
         """Wait `delay` seconds; if no new turn started, compact messages."""
-        stamp = self._last_turn_time
+        # _last_turn_time moves when a turn ENDS; _turn_seq when one starts.
+        seq, stamp = self._turn_seq, self._last_turn_time
+
+        def _stale() -> bool:
+            return self._turn_seq != seq or self._last_turn_time != stamp
+
         await asyncio.sleep(delay)
-        if self._last_turn_time != stamp:
-            return  # new turn started — this fire is stale
+        if _stale():
+            return
         # Deferred idle work (session naming/classification, backfill, …) runs
         # first, on the full transcript, before compaction may summarize it away.
         try:
@@ -624,7 +639,7 @@ class Agent:
             await run_pending(self)
         except Exception:
             logger.debug("idle deferred tasks failed", exc_info=True)
-        if self._last_turn_time != stamp:
+        if _stale():
             return  # user started typing while we worked
         token_est = self.token_estimate()
         from agent.core.context_budget import effective_ctx_window
@@ -633,14 +648,22 @@ class Agent:
             return  # not enough content to bother compacting
         try:
             from agent.memory.compactor import compact
-            self.messages = await compact(
-                self.messages,
+            snapshot, n = self.messages, len(self.messages)
+            compacted = await compact(
+                snapshot,
                 self.config,
                 self._live_client(),
                 facts_store=self._facts_store,
                 project_memory_store=self._project_memory_store,
                 session_id=self._session_id,
             )
+            # The model call takes a while: a turn, /clear or a session switch in
+            # the meantime owns the history now, and this result is built from
+            # the old one.
+            if _stale() or self.messages is not snapshot or len(self.messages) != n:
+                logger.debug("idle compaction: history changed meanwhile, result dropped")
+                return
+            self.messages = compacted
             logger.debug("idle compaction: %d tokens after compact", self.token_estimate())
         except Exception:
             logger.debug("idle compaction failed", exc_info=True)
@@ -985,6 +1008,7 @@ class Agent:
             except Exception:
                 logger.debug("model enrichment join failed", exc_info=True)
 
+        self._turn_seq += 1
         # Start a fresh per-round model-call tally (local/free/bundled/paid).
         try:
             from agent.metrics import model_calls
@@ -1004,13 +1028,6 @@ class Agent:
             )
         except Exception:
             logger.debug("coord heartbeat failed", exc_info=True)
-
-        # drain stale injections from a previous turn
-        while not self._inject_queue.empty():
-            try:
-                self._inject_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
 
         self.last_round_peak_tokens = self.round_peak_tokens
         self.round_peak_tokens = self.token_estimate()
@@ -1057,6 +1074,12 @@ class Agent:
                          "see the agent log); the prompt was not sent")
         if not _turn_ok:
             return _turn_msg
+
+        # Text injected with no turn left to read it. The UI has already shown it
+        # as sent, so it goes in ahead of this prompt instead of being dropped.
+        for _text in self.take_injected():
+            self.messages.append(
+                {"role": "user", "content": f"[mid-turn message from user]: {_text}"})
 
         pre_turn_len = len(self.messages)
         _is_continue = user_input.strip().lower() in ("continue", "/continue", "/c")

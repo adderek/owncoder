@@ -562,6 +562,11 @@ class EventHandlerMixin:
             except Exception:
                 pass
             self._append_qa_turn(getattr(self, "_current_user_text", ""), response or "")
+            p_loop = getattr(self, "_prompt_loop", None)
+            if p_loop is None or not p_loop.active:   # a loop's next turn delivers it
+                late = getattr(self._server, "take_injected", list)()
+                if late:
+                    self.call_later(self._begin_chat, "\n\n".join(late))
             self._continue_prompt_loop()
         else:
             # Aborted/failed turn kills an active /loop.

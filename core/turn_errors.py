@@ -56,6 +56,19 @@ class NoUsableModelError(Exception):
                         "no live local/LAN model to fall back to)")) + hint)
 
 
+def error_body(exc: BaseException) -> dict:
+    """The server's error object ({"type", "message", ...}), {} when there is none.
+
+    openai-python stores the inner object of {"error": {...}} as `exc.body`; a
+    server that does not use that envelope leaves the whole payload there.
+    """
+    body = getattr(exc, "body", None)
+    if not isinstance(body, dict):
+        return {}
+    inner = body.get("error")
+    return inner if isinstance(inner, dict) else body
+
+
 def no_usable_model_error(config, cause: BaseException, reason: str = "") -> NoUsableModelError:
     """Build a NoUsableModelError listing disabled entries the user could enable."""
     from agent.core.model_control import is_disabled

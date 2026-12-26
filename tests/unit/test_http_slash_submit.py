@@ -104,6 +104,7 @@ class TestServer:
 
     def test_plain_text_mid_turn_is_still_injected(self):
         ui = _ui(busy=True)
+        ui.chat_task = object()   # a turn, not a slash command
         assert ui.submit("look at foo.py") is True
         assert ui.server.injected == ["look at foo.py"]
 

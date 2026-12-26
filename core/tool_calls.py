@@ -346,6 +346,31 @@ def _parse_agent_exec_xml(text: str) -> list[dict] | None:
     return calls if calls else None
 
 
+_CODE_REGION_RE = re.compile(
+    r"```.*?(?:```|\Z)"      # fenced block; tolerate an unterminated one
+    r"|~~~.*?(?:~~~|\Z)"
+    r"|`[^`\n]*`",            # inline code, single line only
+    re.DOTALL,
+)
+_FENCED_CALL_LEAD_IN = 300   # chars of prose a real fenced call may follow
+
+
+def _without_quoted_json(text: str) -> str:
+    """*text* without code regions, unless the message is a fenced call.
+
+    Some models do send their call in a ``` block, as the end of the message
+    after at most a short lead-in. JSON quoted anywhere else is an example in an
+    answer, and running it would be running something nobody asked for.
+    """
+    regions = list(_CODE_REGION_RE.finditer(text))
+    if not regions:
+        return text
+    prose = _CODE_REGION_RE.sub("", text)
+    if not text[regions[-1].end():].strip() and len(prose.strip()) <= _FENCED_CALL_LEAD_IN:
+        return text
+    return prose
+
+
 def _parse_raw_tool_calls(text: str) -> list[dict] | None:
     calls = []
     for m in _TAG_RE.finditer(text):
@@ -354,7 +379,7 @@ def _parse_raw_tool_calls(text: str) -> list[dict] | None:
                 args = obj.get("arguments") or obj.get("parameters") or {}
                 calls.append({"name": obj["name"], "arguments": args})
     if not calls:
-        for obj in _extract_json_objects(text):
+        for obj in _extract_json_objects(_without_quoted_json(text)):
             if "name" in obj and ("arguments" in obj or "parameters" in obj):
                 args = obj.get("arguments") or obj.get("parameters") or {}
                 calls.append({"name": obj["name"], "arguments": args})

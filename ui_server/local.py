@@ -250,6 +250,9 @@ class LocalUIServer:
     def inject(self, text: str, session_id: str = "") -> None:
         self._agent.inject(text)
 
+    def take_injected(self, session_id: str = "") -> list[str]:
+        return self._agent.take_injected()
+
     def pending_background_count(self, session_id: str = "") -> int:
         return self._agent.pending_background_count()
 

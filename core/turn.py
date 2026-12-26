@@ -179,14 +179,7 @@ def _is_tool_call_parse_error(exc: BaseException) -> bool:
     gives us — llama.cpp sends type "server_error" for this alongside genuine
     internal errors, so the type alone cannot separate them.
     """
-    body = getattr(exc, "body", None)
-    msg = ""
-    if isinstance(body, dict):
-        err = body.get("error")
-        if isinstance(err, dict):
-            msg = str(err.get("message") or "")
-    if not msg:
-        msg = str(exc)
+    msg = str(turn_errors.error_body(exc).get("message") or "") or str(exc)
     low = msg.lower()
     return "parse tool call" in low or "tool call arguments as json" in low
 
@@ -212,14 +205,7 @@ def _is_model_not_found(exc: BaseException) -> bool:
     Matched on the message because that is all the server gives us; the body is
     the OpenAI error envelope with type "invalid_request_error".
     """
-    body = getattr(exc, "body", None)
-    msg = ""
-    if isinstance(body, dict):
-        err = body.get("error")
-        if isinstance(err, dict):
-            msg = str(err.get("message") or "")
-    if not msg:
-        msg = str(exc)
+    msg = str(turn_errors.error_body(exc).get("message") or "") or str(exc)
     low = msg.lower()
     if "model" not in low:
         return False
@@ -622,6 +608,11 @@ async def run_turn(
         if partial_sink is not None:
             partial_sink[:] = messages
 
+    def _late_input() -> bool:
+        """Text the user sent while the final answer was being written. The
+        queue is read at the top of the loop, so the turn goes round once more."""
+        return inject_queue is not None and not inject_queue.empty()
+
     while True:
         _checkpoint_partial()
         # Re-expose any tools the model activated via find_tools last iteration.
@@ -637,8 +628,20 @@ async def run_turn(
                 drained.append({"role": "user", "content": f"[mid-turn message from user]: {injected}"})
                 _phase("user_injected", injected[:60])
             if drained:
+                if _justify_pending_content is not None:
+                    # The justify exchange is thrown away once answered, and this
+                    # text would go with it. The user has moved on: keep the
+                    # answer, drop the question about it.
+                    messages = _justify_messages_snapshot
+                    content_parts += [_justify_pending_content, "\n\n"]
+                    _justify_pending_content = None
+                    _justify_messages_snapshot = None
+                    nudge_count = 0
                 # Single concat instead of rebuilding the list per drained item.
                 messages = messages + drained
+                # Taken off the queue: a turn that dies on this call must not
+                # take the text with it.
+                _checkpoint_partial()
 
         token_est = _count_tokens_approx(messages)
         # Images are markers in `messages` (a few tokens) but real pixels on the
@@ -815,9 +818,8 @@ async def run_turn(
             turn_errors.record_model_outcome(config, "failure")
             raise
         except BadRequestError as e:
-            err_body = e.body or {}
-            if isinstance(err_body, dict) and err_body.get("error", {}).get("type") == "exceed_context_size_error":
-                err_detail = err_body.get("error", {})
+            err_detail = turn_errors.error_body(e)
+            if err_detail.get("type") == "exceed_context_size_error":
                 server_ctx = err_detail.get("n_ctx")
                 # An endpoint answering with a context window far below what this
                 # entry is configured for is not serving the model we expect: a
@@ -1617,6 +1619,13 @@ async def run_turn(
                 # just collapse/merge and return it without the justify exchange
                 msgs_final = _collapse_tool_rounds(_justify_messages_snapshot, side_log=side_log, turn_id=turn_index)
                 msgs_final = _merge_consecutive_assistants(msgs_final)
+                if _late_input():
+                    content_parts += [_justify_pending_content, "\n\n"]
+                    messages = msgs_final
+                    _justify_pending_content = None
+                    _justify_messages_snapshot = None
+                    nudge_count = 0
+                    continue
                 return "".join(content_parts + [_justify_pending_content]), msgs_final
             # Agent didn't justify — fall through to hard nudge below
             _justify_pending_content = None
@@ -1814,4 +1823,8 @@ async def run_turn(
                     f"`{verify_cfg.command}` exit {rc}]"
                 )
 
+        if _late_input():
+            content_parts.append("\n\n")
+            nudge_count = 0
+            continue
         return "".join(content_parts), messages

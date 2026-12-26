@@ -1084,7 +1084,8 @@ class _HttpUI:
                 return False
             self.loop.call_soon_threadsafe(self.prompt_queue.put_nowait, text)
             return False
-        if self.busy:
+        # `busy` also covers slash commands, where no turn is there to read it.
+        if self.busy and self.chat_task is not None:
             self.server.inject(text)
             return True
         self.loop.call_soon_threadsafe(self.prompt_queue.put_nowait, text)
@@ -4686,6 +4687,11 @@ async def http_loop(agent: "Agent", session=None, server: "UIServerProtocol | No
                 response = await chat_task
                 pub({"type": "response", "text": response})
                 _publish_usage(server, pub, cost_before)
+                # Sent as the turn was ending: run it now. After a stop or an
+                # error it waits for the next prompt (Agent.chat delivers it).
+                late = getattr(server, "take_injected", list)()
+                if late:
+                    ui.prompt_queue.put_nowait("\n\n".join(late))
                 if is_loop_turn:
                     if ui.prompt_loop.record_iteration():
                         delay = ui.prompt_loop.interval
