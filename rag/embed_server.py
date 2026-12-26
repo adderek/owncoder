@@ -72,6 +72,11 @@ def embed_base_url(config: "Config") -> str:
     return _resolve_embed_target(config)[0]
 
 
+def is_up(config: "Config") -> bool:
+    """Does the configured embeddings endpoint answer?"""
+    return _probe(embed_base_url(config))
+
+
 def _read_pid() -> int | None:
     try:
         pid = int(PID_FILE.read_text().strip())

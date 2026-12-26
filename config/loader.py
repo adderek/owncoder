@@ -1078,6 +1078,24 @@ def _apply_entry_to_llm(config: Config, name: str, entry: "ModelEntry") -> None:
     config.llm.assume_available = getattr(entry, "assume_available", False)
 
 
+def select_model(config: Config, name: str) -> bool:
+    """`--model NAME`: make NAME the model of this run.
+
+    A [models] entry brings its endpoint, key and limits and is pinned like
+    `/model NAME`. Any other name is a raw model id for the current endpoint.
+    Returns whether NAME is an entry.
+    """
+    entry = config.model_entries.get(name)
+    if entry is None:
+        config.llm.model = name
+        return False
+    config.model_roles["default"] = name
+    config.session_role_pins.add("default")
+    config.runtime_model_pinned = True
+    _apply_entry_to_llm(config, name, entry)
+    return True
+
+
 def _resolve_default_entry(config: Config) -> str:
     """Return the entry name to use as default.
 

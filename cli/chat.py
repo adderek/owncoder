@@ -218,8 +218,6 @@ def cmd_chat(args, config):
 
     console = Console()
 
-    if args.model:
-        config.llm.model = args.model
     if args.ctx:
         config.llm.ctx_window = args.ctx
 

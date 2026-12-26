@@ -897,7 +897,13 @@ def _fmt_ts(ts: float) -> str:
 
 
 def run_schedule_command(config: "Config", arg: str) -> str:
-    """Text handler for /schedule, shared by both UIs and the cron CLI.
+    """Text handler for /schedule in the UIs. See schedule_command."""
+    return schedule_command(config, arg)[1]
+
+
+def schedule_command(config: "Config", arg: str) -> tuple[bool, str]:
+    """(done, text) of a /schedule subcommand; the cron CLI turns the first
+    into its exit code.
 
     Subcommands: (list) | add <spec> :: <prompt> [:: <name>] | rm <id|name> |
     on/off <id|name> | runs | run
@@ -909,7 +915,7 @@ def run_schedule_command(config: "Config", arg: str) -> str:
     if sub in ("", "list", "ls"):
         jobs = [j for j in list_jobs(config) if j.kind != "watch"]
         if not jobs:
-            return ("No scheduled jobs.\n"
+            return True, ("No scheduled jobs.\n"
                     "Add one: /schedule add <spec> :: <prompt> [:: <name>]\n"
                     "Specs: 'in 20m', 'at 07:00', 'every 6h', '0 7 * * *', '@daily', 'idle'")
         lines = [f"Scheduled jobs ({len(jobs)}):"]
@@ -921,39 +927,40 @@ def run_schedule_command(config: "Config", arg: str) -> str:
                 + (f"  last: {j.last_status} {_fmt_ts(j.last_run)}" if j.last_run else "")
             )
             lines.append(f"      {j.prompt[:100]}")
-        return "\n".join(lines)
+        return True, "\n".join(lines)
 
     if sub == "add":
         pieces = [p.strip() for p in rest.split("::")]
         if len(pieces) < 2 or not pieces[0] or not pieces[1]:
-            return ("Usage: /schedule add <spec> :: <prompt> [:: <name>]\n"
+            return False, ("Usage: /schedule add <spec> :: <prompt> [:: <name>]\n"
                     "e.g.   /schedule add @daily :: gather a press summary :: press")
         name = pieces[2] if len(pieces) > 2 else ""
         try:
             job = add_job(config, pieces[0], pieces[1], name=name)
         except ValueError as exc:
-            return f"Cannot add job: {exc}"
+            return False, f"Cannot add job: {exc}"
         when = "next idle sweep" if job.kind == "idle" else _fmt_ts(job.next_run)
-        return f"Scheduled job {job.id} ({job.name or job.spec}) — next run: {when}"
+        return True, f"Scheduled job {job.id} ({job.name or job.spec}) — next run: {when}"
 
     if sub in ("rm", "delete", "del", "cancel"):
         if not rest:
-            return "Usage: /schedule rm <id|name>"
-        return (f"Removed job {rest}." if remove_job(config, rest)
-                else f"No job '{rest}'.")
+            return False, "Usage: /schedule rm <id|name>"
+        if not remove_job(config, rest):
+            return False, f"No job '{rest}'."
+        return True, f"Removed job {rest}."
 
-    if sub in ("on", "enable"):
-        return (f"Job {rest} enabled." if rest and set_enabled(config, rest, True)
-                else f"No job '{rest}'." if rest else "Usage: /schedule on <id|name>")
-
-    if sub in ("off", "disable"):
-        return (f"Job {rest} disabled." if rest and set_enabled(config, rest, False)
-                else f"No job '{rest}'." if rest else "Usage: /schedule off <id|name>")
+    if sub in ("on", "enable", "off", "disable"):
+        on = sub in ("on", "enable")
+        if not rest:
+            return False, f"Usage: /schedule {'on' if on else 'off'} <id|name>"
+        if not set_enabled(config, rest, on):
+            return False, f"No job '{rest}'."
+        return True, f"Job {rest} {'enabled' if on else 'disabled'}."
 
     if sub == "runs":
         runs = recent_runs(config)
         if not runs:
-            return "No scheduled runs yet."
+            return True, "No scheduled runs yet."
         lines = ["Recent scheduled runs:"]
         for r in runs:
             lines.append(
@@ -962,12 +969,12 @@ def run_schedule_command(config: "Config", arg: str) -> str:
             )
             if r.get("result"):
                 lines.append(f"      {r['result'][:120]}")
-        return "\n".join(lines)
+        return True, "\n".join(lines)
 
     if sub == "run":
         kinds = ("cron", "every", "at", "idle")
         if not has_due_jobs(config, kinds):
-            return "No jobs due."
+            return True, "No jobs due."
 
         def _bg() -> None:
             try:
@@ -976,9 +983,9 @@ def run_schedule_command(config: "Config", arg: str) -> str:
                 logger.warning("scheduler: /schedule run failed", exc_info=True)
 
         threading.Thread(target=_bg, daemon=True, name="schedule-run").start()
-        return "Running due job(s) in the background — check /schedule runs."
+        return True, "Running due job(s) in the background — check /schedule runs."
 
-    return ("Unknown subcommand. Use: list | add <spec> :: <prompt> [:: <name>] | "
+    return False, ("Unknown subcommand. Use: list | add <spec> :: <prompt> [:: <name>] | "
             "rm <id|name> | on/off <id|name> | runs | run")
 
 

@@ -142,7 +142,9 @@ def cmd_run(args, config):
             "tokens": agent.token_estimate(),
         }, ensure_ascii=False))
     else:
-        console.print(response)
+        # Not console.print: Rich reads "[i]" in the answer as markup, turns
+        # ":x:" into an emoji and tabs into spaces.
+        print(response)
         if config.ui.show_token_count:
             console.print(f"[dim][tokens: {agent.token_estimate()}/{config.llm.ctx_window}][/dim]")
 
@@ -154,4 +156,5 @@ def _fail(as_json: bool, message: str, console) -> None:
     if as_json:
         print(json.dumps({"error": message}, ensure_ascii=False))
     else:
-        console.print(f"[red]{message}[/red]")
+        from rich.markup import escape
+        console.print(f"[red]{escape(message)}[/red]")

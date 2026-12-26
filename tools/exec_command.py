@@ -49,30 +49,30 @@ def execute_command(
     return (result.returncode, result.stdout, result.stderr)
 
 
-def handle_exec_command(args, config):
-    """Handle the `agent exec` subcommand."""
-    from rich.console import Console
+def handle_exec_command(args, config) -> int:
+    """Handle the `agent exec` subcommand; returns the command's exit code.
 
-    console = Console()
+    The command's streams go where they belong, unchanged; our own messages go
+    to stderr.
+    """
+    import sys
 
-    if not args.prompt:
-        console.print("[red]No command provided.[/red]")
-        return 1
-
-    command_parts = shlex.split(args.prompt)
+    try:
+        command_parts = shlex.split(args.prompt or "")
+    except ValueError as e:
+        print(f"Invalid command: {e}", file=sys.stderr)
+        return 2
     if not command_parts:
-        console.print("[red]Invalid command.[/red]")
-        return 1
+        print("No command provided.", file=sys.stderr)
+        return 2
 
     return_code, stdout, stderr = execute_command(command_parts, config=config)
-
-    if return_code == 0:
-        if stdout.strip():
-            console.print("[green]Command executed successfully:[/green]")
-            console.print(stdout)
-    else:
-        console.print(f"[red]Command failed with exit code {return_code}[/red]")
-        if stderr.strip():
-            console.print(f"[red]{stderr}[/red]")
-
-    return return_code
+    sys.stdout.write(stdout or "")
+    sys.stdout.flush()
+    sys.stderr.write(stderr or "")
+    if return_code:
+        if stderr and not stderr.endswith("\n"):
+            sys.stderr.write("\n")
+        print(f"Command failed with exit code {return_code}", file=sys.stderr)
+    # Killed by a signal: the shell's convention, not a negative number.
+    return return_code if return_code >= 0 else 128 - return_code

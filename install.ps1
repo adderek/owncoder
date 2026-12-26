@@ -73,20 +73,32 @@ Write-Step "Using WSL distribution: $Distro"
 
 # ── prerequisites inside the distro ─────────────────────────────────────────
 # -l gives a login shell so PATH matches what the user will see later.
-& wsl.exe -d $Distro -e bash -lc 'command -v curl >/dev/null' 2>$null
-if ($LASTEXITCODE -ne 0) {
-    Write-Step 'Installing curl and git inside the distribution...'
-    & wsl.exe -d $Distro -e bash -lc `
-        'sudo apt-get update && sudo apt-get install -y curl git ripgrep bubblewrap libseccomp2 passt'
-    if ($LASTEXITCODE -ne 0) {
-        Write-Fail 'Could not install prerequisites. Open the Linux shell and install curl and git yourself, then re-run.'
+# Prints the Debian/Ubuntu packages that are missing. No double quotes in here:
+# Windows PowerShell drops them from arguments of native programs.
+$FindMissing = 'command -v curl >/dev/null || echo curl; command -v git >/dev/null || echo git; command -v rg >/dev/null || echo ripgrep; command -v bwrap >/dev/null || echo bubblewrap; command -v pasta >/dev/null || echo passt; PATH=$PATH:/sbin:/usr/sbin ldconfig -p 2>/dev/null | grep -q libseccomp.so || echo libseccomp2'
+function Get-MissingPackages {
+    @(& wsl.exe -d $Distro -e bash -lc $FindMissing 2>$null |
+      ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+}
+
+$missing = @(Get-MissingPackages)
+if ($missing.Count -gt 0) {
+    $list = $missing -join ' '
+    Write-Step "Installing inside the distribution: $list"
+    & wsl.exe -d $Distro -e bash -lc "sudo apt-get update && sudo apt-get install -y $list"
+    $missing = @(Get-MissingPackages)
+    if ($missing -contains 'curl' -or $missing -contains 'git') {
+        Write-Fail 'curl and git are required. Open the Linux shell, install them, then re-run.'
         exit 1
+    }
+    if ($missing.Count -gt 0) {
+        Write-Warn "still missing: $($missing -join ' '). Shell and web tools are refused without the sandbox packages."
     }
 }
 
 # ── install ─────────────────────────────────────────────────────────────────
 Write-Step 'Installing owncoder inside WSL...'
-& wsl.exe -d $Distro -e bash -lc "curl -LsSf $InstallUrl | sh"
+& wsl.exe -d $Distro -e bash -lc "set -o pipefail; curl -LsSf $InstallUrl | sh"
 if ($LASTEXITCODE -ne 0) {
     Write-Fail 'The Linux installer failed. Its output is above.'
     exit $LASTEXITCODE

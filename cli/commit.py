@@ -208,6 +208,10 @@ def _ask(console, question: str, *, choices: list[str], default: str,
         return on_eof
 
 
+# Hooks run inside `git commit`; a test suite as pre-commit hook takes minutes.
+_COMMIT_TIMEOUT_S = 900
+
+
 def _resolve_confirmation(args, console) -> str:
     """What to do with the proposed message: "y", "n", "e", "rpt", or "print".
 
@@ -418,6 +422,9 @@ def cmd_commit(args, config):
         return
 
     strict_name = strict_summarizer(args)
+    # `-m NAME`: cli/main.py made it config.llm. It writes summaries and message,
+    # ahead of the summarizer and commit roles; the rest is only a fallback.
+    chosen = bool(getattr(args, "model", None)) and not strict_name
 
     path = Path(args.path)
     if not path.is_absolute():
@@ -426,7 +433,7 @@ def cmd_commit(args, config):
 
     if not path.is_dir():
         console.print(f"[red]Not a directory: {path}[/red]")
-        return
+        raise SystemExit(1)
 
     result = subprocess.run(
         _hg.argv("rev-parse", "--git-dir"),
@@ -436,22 +443,24 @@ def cmd_commit(args, config):
     )
     if result.returncode != 0:
         console.print(f"[red]Not a git repository: {path}[/red]")
-        return
+        raise SystemExit(1)
 
     def _git(*git_args: str) -> str:
         try:
             r = subprocess.run(
                 _hg.argv(*git_args), cwd=str(path), capture_output=True,
-                text=True, timeout=30, env=_git_env(),
+                # A diff holds the bytes of the files, whatever their encoding.
+                encoding="utf-8", errors="replace", timeout=30, env=_git_env(),
             )
         except subprocess.TimeoutExpired:
-            return ""
+            console.print(f"[red]git {git_args[0]} took longer than 30 s.[/red]")
+            raise SystemExit(1)
         return r.stdout.strip()
 
     staged_diff = _git("diff", "--cached")
     if not staged_diff:
         console.print("[yellow]No staged changes found. Stage files first with git add.[/yellow]")
-        return
+        raise SystemExit(1)
 
     status = _git("status", "--short")
     recent_log = _git("log", "--oneline", "-10")
@@ -480,14 +489,17 @@ def cmd_commit(args, config):
 
     # Resolve summarizer entry:
     # 1. explicit -ms NAME flag (strict: the only model used)
-    # 2. [models] summarizer role in config
-    # 3. auto-pick fastest GPU model from gpu_pool
-    # 4. fall back to primary model
+    # 2. none with -m NAME: the primary model does the summaries
+    # 3. [models] summarizer role in config
+    # 4. auto-pick fastest GPU model from gpu_pool
+    # 5. fall back to primary model
     summ_entry = None
     summ_entry_name: str = ""
     if strict_entry is not None:
         summ_entry = strict_entry
         summ_entry_name = strict_name
+    elif chosen:
+        pass
     elif config.model_roles.get("summarizer"):
         summ_entry = registry.summarizer
         summ_entry_name = config.model_roles["summarizer"]
@@ -526,13 +538,13 @@ def cmd_commit(args, config):
             chunk_chars = int(ctx_window * percentage * _CHARS_PER_TOKEN) if ctx_window > 0 else 0
         except (ValueError, TypeError):
             console.print(f"[red]Invalid chunk size percentage: {chunk_size_arg}[/red]")
-            return
+            raise SystemExit(1)
     else:
         try:
             chunk_chars = int(chunk_size_arg)
         except ValueError:
             console.print(f"[red]Invalid chunk size: {chunk_size_arg}. Must be integer or percentage (e.g. '50%').[/red]")
-            return
+            raise SystemExit(1)
     if chunk_chars <= 0:
         chunk_chars = single_max
 
@@ -552,7 +564,7 @@ def cmd_commit(args, config):
 
     # Primary (final commit-message) model: an explicit `commit` role pin wins,
     # else the active default endpoint (config.llm).
-    commit_entry = None if strict_entry is not None else registry.for_role("commit")
+    commit_entry = None if strict_entry is not None or chosen else registry.for_role("commit")
     if strict_entry is not None:
         primary_base_url, primary_api_key = strict_entry.base_url, strict_entry.api_key
         primary_model = strict_entry.model
@@ -832,9 +844,7 @@ def cmd_commit(args, config):
         )
         if report_dir:
             console.print(f"[dim]Error dump: {report_dir}[/dim]")
-        if strict_entry is not None:
-            raise SystemExit(1)
-        return
+        raise SystemExit(1)
     elapsed = _time.monotonic() - state["start"]
     _fb = ""
     if state["fallback"] and state["cand_idx"] < len(candidates):
@@ -853,7 +863,7 @@ def cmd_commit(args, config):
             "(no content in stream — likely all output went to reasoning_content "
             "or max_tokens was exhausted during thinking). Aborting.[/red]"
         )
-        return
+        raise SystemExit(1)
 
     console.print(Panel(message, title="Proposed commit message", border_style="cyan"))
 
@@ -875,11 +885,11 @@ def cmd_commit(args, config):
         else:
             console.print("[red]Failed to save problem report.[/red]")
         console.print("[dim]Aborted.[/dim]")
-        return
+        raise SystemExit(1)
 
     if choice == "n":
         console.print("[dim]Aborted.[/dim]")
-        return
+        raise SystemExit(1)
 
     if choice == "e":
         import tempfile
@@ -893,22 +903,30 @@ def cmd_commit(args, config):
         Path(tmp).unlink(missing_ok=True)
         if not message:
             console.print("[red]Empty commit message. Aborting.[/red]")
-            return
+            raise SystemExit(1)
         console.print(Panel(message, title="Edited commit message", border_style="cyan"))
         # EOF here means the editor closed stdin; decline rather than commit
         # an edited message that was never confirmed.
         confirm = _ask(console, "Commit?", choices=["y", "n"], default="y", on_eof="n")
         if confirm == "n":
             console.print("[dim]Aborted.[/dim]")
-            return
+            raise SystemExit(1)
 
-    result = subprocess.run(
-        _hg.argv("commit", "-m", message, hooks=True),
-        cwd=str(path),
-        capture_output=True, text=True,
-        timeout=30, env=_git_env(),
-    )
-    if result.returncode == 0:
-        console.print(f"[green]Committed.[/green]\n{result.stdout.strip()}")
-    else:
-        console.print(f"[red]Commit failed:[/red]\n{result.stderr.strip()}")
+    try:
+        result = subprocess.run(
+            _hg.argv("commit", "-m", message, hooks=True),
+            cwd=str(path),
+            capture_output=True, encoding="utf-8", errors="replace",
+            timeout=_COMMIT_TIMEOUT_S, env=_git_env(),
+        )
+    except subprocess.TimeoutExpired:
+        console.print(f"[red]Commit failed:[/red] git and its hooks took longer than "
+                      f"{_COMMIT_TIMEOUT_S} s and were stopped. Check 'git status' before retrying.")
+        raise SystemExit(1)
+    if result.returncode != 0:
+        console.print("[red]Commit failed:[/red]")
+        # Hooks print to either stream.
+        console.print((result.stderr.strip() or result.stdout.strip()), markup=False)
+        raise SystemExit(1)
+    console.print("[green]Committed.[/green]")
+    console.print(result.stdout.strip(), markup=False)

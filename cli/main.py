@@ -194,7 +194,8 @@ def build_parser() -> argparse.ArgumentParser:
     emb_dev.add_argument("--cpu", action="store_true", help="Run the model on CPU")
 
     chat_p = sub.add_parser("chat", help="Start interactive session")
-    chat_p.add_argument("--model", type=str, help="Override model name")
+    chat_p.add_argument("--model", type=str, help="Model for this session: a [models] entry name, or a model id "
+                             "for the default endpoint")
     chat_p.add_argument("--ctx", type=int, help="Override context window size")
     chat_p.add_argument("--session", type=str, help="Session name to load/save")
     chat_p.add_argument("--ui", type=str, choices=["textual", "simple", "http"],
@@ -296,7 +297,9 @@ def build_parser() -> argparse.ArgumentParser:
                           help="Path to git repo (default: current directory)")
     commit_p.add_argument("-m", "--model", type=str, nargs="?", const="__list__", default=None,
                           help="-m alone: list available models (with live availability); "
-                               "-m NAME: override model name (primary + summarization)")
+                               "-m NAME: use this [models] entry (or model id on the default "
+                               "endpoint) for summaries and message; other models only "
+                               "when it fails")
     commit_p.add_argument("-s", "-ms", "--summarizer-model", dest="summarizer_model",
                           nargs="?", const="__list__", default=None,
                           help="-s alone: list available models; -s NAME: use only that model "
@@ -568,6 +571,7 @@ def main() -> None:
             elif getattr(args, "start", False):
                 device = "gpu" if args.gpu else ("cpu" if args.cpu else None)
                 print(embed_server.start(config, device))
+                sys.exit(0 if embed_server.is_up(config) else 1)
             else:
                 print(embed_server.status(config))
         elif args.command == "chat":
@@ -579,7 +583,15 @@ def main() -> None:
             # answers, and it used to run afterwards, one endpoint at a time.
             warmup.start(config)
             run_startup_profile_check(config, interactive=sys.stdin.isatty())
+            from agent.config.loader import select_model
+            # An entry is selected before the probe, which then checks that one;
+            # a raw model id replaces whatever the probe picked.
+            _raw_id = args.model if args.model and args.model not in config.model_entries else None
+            if args.model and not _raw_id:
+                select_model(config, args.model)
             check_reachability(config)
+            if _raw_id:
+                select_model(config, _raw_id)
             if config.recovery.enabled:
                 from agent.planning import recovery as _rec
                 try:
@@ -618,7 +630,8 @@ def main() -> None:
                 cmd_commit(args, config)
                 return
             if _model:
-                config.llm.model = _model
+                from agent.config.loader import select_model
+                select_model(config, _model)
             # `-ms NAME` uses only that model (cmd_commit checks it), so the
             # default model's endpoint is irrelevant: don't probe or switch it.
             if strict_summarizer(args) is None:
@@ -634,7 +647,7 @@ def main() -> None:
             from agent.cli.cron import cmd_cron
             if getattr(args, "cron_action", None) == "run":
                 check_reachability(config)
-            cmd_cron(args, config)
+            sys.exit(cmd_cron(args, config))
         elif args.command == "todo":
             from agent.cli.todo import cmd_todo
             raise SystemExit(cmd_todo(args, config))
@@ -649,7 +662,7 @@ def main() -> None:
             cmd_serve(args, config)
         elif args.command == "exec":
             from agent.tools.exec_command import handle_exec_command
-            handle_exec_command(args, config)
+            sys.exit(handle_exec_command(args, config))
         else:
             parser.print_help()
     except SystemExit:
