@@ -360,3 +360,33 @@ def test_main_reports_error_task_and_nonzero_exit(tmp_path):
     assert exit_code == 1
     payload = json.loads(json_path.read_text())
     assert payload["results"][0]["status"] == "error"
+
+
+def _main_with_one_task(tmp_path, *args):
+    _write_task(tmp_path / "tasks", _synthetic_task(), filename="greet-file.yaml")
+    _make_fixture(tmp_path / "fixtures", "greet-file")
+    return run.main(["--tasks-dir", str(tmp_path / "tasks"),
+                     "--fixtures-dir", str(tmp_path / "fixtures"),
+                     "--agent-cmd", f"{sys.executable} {_correct_fake_agent_script(tmp_path)} {{prompt}}",
+                     *args])
+
+
+@pytest.mark.parametrize("extra", [[], ["--list"]])
+@pytest.mark.parametrize("names", ["gret-file", "greet-file,gret-file"])
+def test_unknown_task_name_is_an_error(tmp_path, capsys, names, extra):
+    assert _main_with_one_task(tmp_path, "--tasks", names, *extra) == 1
+    out = capsys.readouterr()
+    assert "gret-file" in out.err and "Score" not in out.out
+
+
+def test_a_draft_asked_for_by_name_points_at_the_flag(tmp_path, capsys):
+    _write_task(tmp_path / "tasks", {**_synthetic_task(), "id": "regress-x", "draft": True},
+                filename="regress-x.yaml")
+    assert _main_with_one_task(tmp_path, "--tasks", "regress-x") == 1
+    assert "--drafts" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("args", [["--tasks", ","], ["--tasks-dir", "/nonexistent"]])
+def test_a_run_of_no_tasks_fails(tmp_path, capsys, args):
+    assert _main_with_one_task(tmp_path, *args) == 1
+    assert "no tasks" in capsys.readouterr().err

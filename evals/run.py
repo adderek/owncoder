@@ -380,6 +380,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.tasks:
         wanted = {t.strip() for t in args.tasks.split(",") if t.strip()}
+        unknown = wanted - {t.get("id") for t in tasks} - {tid for tid, _ in load_errors}
+        if unknown:
+            drafts = {t["id"] for t in load_tasks(tasks_dir, include_drafts=True)[0]}
+            for name in sorted(unknown):
+                why = "is a draft, add --drafts" if name in drafts else "no such task (see --list)"
+                print(f"--tasks: {name}: {why}", file=sys.stderr)
+            return 1
         tasks = [t for t in tasks if t.get("id") in wanted]
         load_errors = [(tid, err) for tid, err in load_errors if tid in wanted]
 
@@ -389,6 +396,10 @@ def main(argv: list[str] | None = None) -> int:
         for tid, err in load_errors:
             print(f"{tid:<20} ERROR: {err}")
         return 0
+
+    if not tasks and not load_errors:
+        print(f"no tasks to run in {tasks_dir}", file=sys.stderr)
+        return 1
 
     agent_cmd_template = args.agent_cmd or default_agent_cmd(REPO_ROOT)
 
