@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import json
 import logging
@@ -437,7 +438,9 @@ async def _invoke_tool(name: str, fn, args: dict, config):
     async def _call(call_args: dict):
         if inspect.iscoroutinefunction(fn):
             return await fn(**call_args)
-        r = await loop.run_in_executor(None, lambda: fn(**call_args))
+        # With our context: the session's state and permission scopes are in it.
+        ctx = contextvars.copy_context()
+        r = await loop.run_in_executor(None, lambda: ctx.run(fn, **call_args))
         if inspect.isawaitable(r):
             r = await r
         return r

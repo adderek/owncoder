@@ -12,16 +12,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.core.session_scope import state
 from agent.tools import register
-
-
-_facts_store = None  # Set by setup() when a session is active.
 
 
 def setup(facts_store) -> None:
     """Wire the per-session FactsStore in. Called by Agent.set_session_id."""
-    global _facts_store
-    _facts_store = facts_store
+    _session()["facts_store"] = facts_store
+
+
+def _session() -> dict[str, Any]:
+    return state("recall_facts", dict)
 
 
 @register(
@@ -58,6 +59,7 @@ def recall_facts(
     round_id: int | None = None,
     max_results: int = 3,
 ) -> dict[str, Any]:
+    _facts_store = _session().get("facts_store")
     if _facts_store is None:
         return {
             "error": "No facts store configured for this session.",

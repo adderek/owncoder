@@ -23,6 +23,11 @@ def get_tool(name: str) -> Callable | None:
     return _registry.get(name)
 
 
+def tools_loaded() -> bool:
+    """Has an agent in this process set the tools up?"""
+    return _tools_loaded
+
+
 def get_schemas() -> list[dict]:
     return list(_schemas)
 

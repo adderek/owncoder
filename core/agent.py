@@ -64,7 +64,10 @@ def _describe_turn_failure(exc: BaseException) -> str:
 _UNATTENDED_SOURCES = frozenset({"scheduler", "wake", "watch", "loop", "evolve", "heal"})
 
 class Agent:
-    def __init__(self, config: "Config", store=None, embedder=None, asm_store=None, data_provider=None) -> None:
+    def __init__(self, config: "Config", store=None, embedder=None, asm_store=None, data_provider=None,
+                 share_tools: bool = False) -> None:
+        """*share_tools*: leave the tools as the agent already running in this
+        process set them up. They hold one config and one index for everybody."""
         from agent.tools import load_all_tools
 
         # Ensure DataProvider exists; create from raw objects when not provided.
@@ -178,7 +181,8 @@ class Agent:
                 lock_dir or "disabled",
             )
 
-        load_all_tools(config=config, data_provider=data_provider)
+        if not share_tools:
+            load_all_tools(config=config, data_provider=data_provider)
 
         # Record how the tool surface changed since last session, with the
         # reason from git. See agent/core/tool_ledger.py.

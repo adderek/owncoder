@@ -14,13 +14,15 @@ Solution (opt-in, `config.tool_discovery.enabled`):
   matches are activated (their full schemas appear on the next iteration) and
   stay active for the rest of the session.
 
-This module is pure/stateless except for the process-lifetime ACTIVE set that
+This module is pure/stateless except for the session's active set that
 `find_tools` mutates and the turn loop reads.
 """
 from __future__ import annotations
 
 import re
 from typing import Iterable
+
+from agent.core.session_scope import state
 
 # ── Core set: always exposed with full schema when discovery is on ──────────
 # The tools a coding agent needs essentially every turn. Everything else is
@@ -298,16 +300,17 @@ def find_matches(schemas: list[dict], query: str, config, max_results: int) -> l
 
 
 # ── Session-scoped active set (mutated by find_tools, read by the turn loop) ─
-_ACTIVE: set[str] = set()
+def _active() -> set[str]:
+    return state("tool_discovery", set)
 
 
 def reset_active() -> None:
-    _ACTIVE.clear()
+    _active().clear()
 
 
 def activate(names: Iterable[str]) -> None:
-    _ACTIVE.update(names)
+    _active().update(names)
 
 
 def active_names() -> frozenset[str]:
-    return frozenset(_ACTIVE)
+    return frozenset(_active())

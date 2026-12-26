@@ -11,7 +11,9 @@ they start to matter.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from agent.core.session_scope import state
 
 # Rough chars-per-token for prose and code alike. Only used for the read-cost
 # preflight, where being within ~25% is enough to make the right call.
@@ -39,36 +41,35 @@ class ContextSnapshot:
         return tokens <= self.headroom
 
 
-_snapshot: ContextSnapshot | None = None
+class _Holder:
+    snapshot: ContextSnapshot | None = None
+
+
+def _holder() -> _Holder:
+    return state("context_state", _Holder)
 
 
 def publish(used: int, budget: int, window: int) -> None:
     """Called by the turn loop once per iteration."""
-    global _snapshot
-    prev = _snapshot.compactions if _snapshot else 0
-    _snapshot = ContextSnapshot(used=used, budget=budget, window=window, compactions=prev)
+    h = _holder()
+    prev = h.snapshot.compactions if h.snapshot else 0
+    h.snapshot = ContextSnapshot(used=used, budget=budget, window=window, compactions=prev)
 
 
 def note_compaction() -> None:
     """Called when compaction runs, so tools can tell 'lost to compaction'
     apart from 'never read'."""
-    global _snapshot
-    if _snapshot is None:
-        _snapshot = ContextSnapshot(used=0, budget=0, window=0, compactions=1)
-    else:
-        _snapshot = ContextSnapshot(
-            used=_snapshot.used, budget=_snapshot.budget,
-            window=_snapshot.window, compactions=_snapshot.compactions + 1,
-        )
+    h = _holder()
+    snap = h.snapshot or ContextSnapshot(used=0, budget=0, window=0, compactions=0)
+    h.snapshot = replace(snap, compactions=snap.compactions + 1)
 
 
 def current() -> ContextSnapshot | None:
-    return _snapshot
+    return _holder().snapshot
 
 
 def reset() -> None:
-    global _snapshot
-    _snapshot = None
+    _holder().snapshot = None
 
 
 def estimate_tokens(chars: int) -> int:

@@ -90,4 +90,4 @@ def test_agent_construction_applies_flag(tmp_path, monkeypatch):
     cfg.agent.test_edit_hint = True
     reset_tool_hints()
     Agent(cfg)
-    assert th._test_edit_hint is True
+    assert th._session().test_edit_hint is True

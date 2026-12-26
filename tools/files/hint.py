@@ -5,10 +5,14 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from agent.core.session_scope import state
+
 if TYPE_CHECKING:
     from agent.config import Config
 
-_hinted_this_session: set[str] = set()
+
+def _hinted() -> set[str]:
+    return state("refactor_hints", set)
 
 
 def check_refactor_hint(path: str, config: "Config | None") -> str | None:
@@ -16,7 +20,7 @@ def check_refactor_hint(path: str, config: "Config | None") -> str | None:
 
     Reads .agent/edit_stats.jsonl. Fires at most once per path per session.
     """
-    if path in _hinted_this_session:
+    if path in _hinted():
         return None
 
     min_lines = 400
@@ -67,7 +71,7 @@ def check_refactor_hint(path: str, config: "Config | None") -> str | None:
                 pass
 
     if lines >= min_lines and edits >= min_edits:
-        _hinted_this_session.add(path)
+        _hinted().add(path)
         return (
             f"[refactor-hint] {path}: {lines} lines, edited {edits}× by agent "
             f"— consider splitting into smaller modules"
@@ -77,4 +81,4 @@ def check_refactor_hint(path: str, config: "Config | None") -> str | None:
 
 def reset_session_hints() -> None:
     """Clear per-session dedup state (call on session start or in tests)."""
-    _hinted_this_session.clear()
+    _hinted().clear()

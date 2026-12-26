@@ -683,9 +683,16 @@ async def execute_job(config: "Config", job: Job) -> str:
 
 async def _run_job(config: "Config", job: Job) -> tuple[str, str, str]:
     """(reply, status, session id) of one run."""
+    from agent.core.session_scope import isolated
+    with isolated():
+        return await _run_job_isolated(config, job)
+
+
+async def _run_job_isolated(config: "Config", job: Job) -> tuple[str, str, str]:
     from agent.core.agent import Agent
     from agent.data_provider import LocalDataProvider
     from agent.memory.session import new_session, save_session
+    from agent.tools import tools_loaded
 
     from agent.core import background
     bg_id = background.register_external(
@@ -694,7 +701,10 @@ async def _run_job(config: "Config", job: Job) -> tuple[str, str, str]:
         # Its own copy: tiering and failover write to config.llm, and the user
         # may start a turn in the interactive agent while this one runs.
         config = copy.deepcopy(config)
-        agent = Agent(config, data_provider=LocalDataProvider(config=config))
+        # Setting the tools up again would point the interactive agent's tools
+        # at this copy and at a provider without an index.
+        agent = Agent(config, data_provider=LocalDataProvider(config=config),
+                      share_tools=tools_loaded())
         session = new_session(
             short_name=f"sched-{job.name or job.id}",
             description=f"scheduled run of {job.spec!r}",

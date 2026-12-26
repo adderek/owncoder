@@ -11,12 +11,29 @@ one short line, and never changes the result itself.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 
-# Session state. Reset via reset_tool_hints() on session start.
-_read_counts: dict[str, int] = {}
-# Compaction count at the time each path was last read.
-_read_compactions: dict[str, int] = {}
-_fired: set[str] = set()
+from agent.core.session_scope import state
+
+
+@dataclass
+class _Session:
+    """What this session did so far. Reset via reset_tool_hints() on its start."""
+    read_counts: dict[str, int] = field(default_factory=dict)
+    # Compaction count at the time each path was last read.
+    read_compactions: dict[str, int] = field(default_factory=dict)
+    fired: set[str] = field(default_factory=set)
+    grep_calls: int = 0
+    shell_nav_calls: int = 0
+    # Test-edit hint (agent.test_edit_hint): off unless reset_tool_hints() turns it on.
+    test_edit_hint: bool = False
+    tests_red: bool = False              # the last test run failed
+    code_edited_since_red: bool = False  # a non-test file changed after that failure
+
+
+def _session() -> _Session:
+    return state("tool_hints", _Session)
+
 
 # read_file calls on one path before the "you are hunting, not reading" hint.
 _READ_HINT_THRESHOLD = 3
@@ -29,9 +46,6 @@ _REWRITE_HINT_MIN_LINES = 200
 _GREP_CALLS_BEFORE_INDEX_HINT = 3
 # Distinct files in one grep result above which ranking beats raw matching.
 _GREP_WIDE_FILES = 8
-
-# grep_code calls so far this session.
-_grep_calls = 0
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
 # Two or more plain words, no regex metacharacters: prose typed into grep. The
@@ -51,15 +65,9 @@ _SHELL_NAV_CMDS = frozenset({"cat", "head", "tail", "sed", "grep", "egrep", "rg"
 # run_argv file-inspection calls before the first hint, then between repeats.
 # Repeats because a weak model loses the first hint to compaction.
 _SHELL_NAV_EVERY = 10
-_shell_nav_calls = 0
 # A call already made this many times session-wide gets its earlier outcomes.
 _ATTEMPT_REPEAT_HINT = 3
 
-
-# Test-edit hint (agent.test_edit_hint): off unless reset_tool_hints() turns it on.
-_test_edit_hint = False
-_tests_red = False              # the last test run failed
-_code_edited_since_red = False  # a non-test file changed after that failure
 
 _MUTATING = ("edit_file", "write_file", "patch_file", "replace_text", "replace_symbol", "undo_file")
 _TEST_RUNNERS = ("pytest", "unittest", "nose2", "tox", "nox")
@@ -67,15 +75,8 @@ _TEST_RUNNERS = ("pytest", "unittest", "nose2", "tox", "nox")
 
 def reset_tool_hints(test_edit_hint: bool = False) -> None:
     """Clear per-session state (session start, tests)."""
-    global _grep_calls, _shell_nav_calls, _test_edit_hint, _tests_red, _code_edited_since_red
-    _read_counts.clear()
-    _read_compactions.clear()
-    _fired.clear()
-    _grep_calls = 0
-    _shell_nav_calls = 0
-    _test_edit_hint = bool(test_edit_hint)
-    _tests_red = False
-    _code_edited_since_red = False
+    s = _session()
+    s.__init__(test_edit_hint=bool(test_edit_hint))
     from agent.core import attempt_ledger
     attempt_ledger.reset()
 
@@ -108,21 +109,21 @@ def _mutated_paths(tool_name: str, args: dict) -> list[str]:
 def _test_edit_hints(tool_name: str, args: dict, result: dict) -> list[str]:
     """Test file edited after a red run with no code touched since. The edit is right
     when the test was wrong and hides a bug when the code was; ask which, once per path."""
-    global _tests_red, _code_edited_since_red
+    s = _session()
     if _is_test_run(tool_name, args):
         if tool_name == "run_tests":
-            _tests_red = result.get("ok") is False
+            s.tests_red = result.get("ok") is False
         else:
-            _tests_red = result.get("returncode") not in (0, None)
-        _code_edited_since_red = False
+            s.tests_red = result.get("returncode") not in (0, None)
+        s.code_edited_since_red = False
         return []
     if tool_name not in _MUTATING:
         return []
     out = []
     for path in _mutated_paths(tool_name, args):
         if not _is_test_path(path):
-            _code_edited_since_red = True
-        elif _tests_red and not _code_edited_since_red and _once(f"test-edit:{path}"):
+            s.code_edited_since_red = True
+        elif s.tests_red and not s.code_edited_since_red and _once(f"test-edit:{path}"):
             out.append(
                 f"[tool-hint] {path} edited after a failing test run, code untouched. Check the "
                 "spec: which side is wrong? If the test's expectation was wrong, fix the expected "
@@ -165,7 +166,7 @@ def _compacted_since_read(path: str) -> bool:
     snap = context_state.current()
     if snap is None or not snap.compactions:
         return False
-    return _read_compactions.get(path, -1) < snap.compactions
+    return _session().read_compactions.get(path, -1) < snap.compactions
 
 
 def _stamp_read(path: str) -> None:
@@ -174,18 +175,18 @@ def _stamp_read(path: str) -> None:
         snap = context_state.current()
     except Exception:
         return
-    _read_compactions[path] = snap.compactions if snap else 0
+    _session().read_compactions[path] = snap.compactions if snap else 0
 
 
 def read_count(path: str) -> int:
     """How many times read_file has served *path* this session."""
-    return _read_counts.get(path, 0)
+    return _session().read_counts.get(path, 0)
 
 
 def _once(key: str) -> bool:
-    if key in _fired:
+    if key in _session().fired:
         return False
-    _fired.add(key)
+    _session().fired.add(key)
     return True
 
 
@@ -211,13 +212,14 @@ def tool_hints(tool_name: str, args: dict, result: dict) -> list[str]:
     if not isinstance(result, dict) or result.get("error"):
         return []
     hints: list[str] = []
+    s = _session()
 
     if tool_name == "read_file":
         path = str(args.get("path") or "")
         if path:
-            already_read = _read_counts.get(path, 0) > 0
-            _read_counts[path] = _read_counts.get(path, 0) + 1
-            n = _read_counts[path]
+            already_read = s.read_counts.get(path, 0) > 0
+            s.read_counts[path] = s.read_counts.get(path, 0) + 1
+            n = s.read_counts[path]
             stale = already_read and _compacted_since_read(path)
             _stamp_read(path)
             if stale and _once(f"recompact:{path}"):
@@ -247,8 +249,7 @@ def tool_hints(tool_name: str, args: dict, result: dict) -> list[str]:
             )
 
     elif tool_name == "grep_code":
-        global _grep_calls
-        _grep_calls += 1
+        s.grep_calls += 1
         pattern = str(args.get("pattern") or "")
         if _STRUCTURAL_PATTERN_RE.match(pattern) and _once("grep:structural"):
             hints.append(
@@ -273,19 +274,18 @@ def tool_hints(tool_name: str, args: dict, result: dict) -> list[str]:
                 "them unranked. search_code ranks by relevance; find_symbol('X') if you are "
                 "chasing one symbol's definition or callers."
             )
-        elif _grep_calls >= _GREP_CALLS_BEFORE_INDEX_HINT and _once("grep:repeat"):
+        elif s.grep_calls >= _GREP_CALLS_BEFORE_INDEX_HINT and _once("grep:repeat"):
             hints.append(
-                f"[tool-hint] {_grep_calls} grep_code calls this session. If you are still "
+                f"[tool-hint] {s.grep_calls} grep_code calls this session. If you are still "
                 "locating code rather than confirming known text, search_code and find_symbol "
                 "answer 'where is X' in one call."
             )
 
     elif tool_name == "run_argv":
-        global _shell_nav_calls
         cmd = _shell_nav_command(args)
         if cmd:
-            _shell_nav_calls += 1
-            if _shell_nav_calls % _SHELL_NAV_EVERY == 1:
+            s.shell_nav_calls += 1
+            if s.shell_nav_calls % _SHELL_NAV_EVERY == 1:
                 hints.append(
                     f"[tool-hint] `{cmd}` through the shell returns unbounded output that "
                     "fills context. read_file (line ranges, outline), grep_code (exact text) "
@@ -304,6 +304,6 @@ def tool_hints(tool_name: str, args: dict, result: dict) -> list[str]:
                 f"affected region, so unrelated parts of the file cannot be lost in a rewrite."
             )
 
-    if _test_edit_hint:
+    if s.test_edit_hint:
         hints.extend(_test_edit_hints(tool_name, args, result))
     return hints

@@ -8,8 +8,8 @@ reworded each time, so an exact-args loop check never sees a repeat.
 This ledger is the durable copy. Every tool call is recorded under a
 *normalized action* (shell commands with numbers, hex, quotes and whitespace
 folded away) together with a checksum of its full result (what decides "same
-outcome") and a short digest line (what the model is shown). It lives in module state for
-the session, outside the message list, so compaction cannot drop it. Two users:
+outcome") and a short digest line (what the model is shown). It is kept per
+session, outside the message list, so compaction cannot drop it. Two users:
 
   - the loop detector keys shell near-duplicates on ``normalize_action``;
   - the model is shown ``render()`` — in the compaction summary and in the
@@ -23,6 +23,8 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+
+from agent.core.session_scope import state
 
 #: Tools whose arguments are free-form shell text. A weak model rewrites the
 #: same probe with new quoting, numbers or spacing, so these are compared on the
@@ -160,33 +162,43 @@ class Attempt:
     seq: int = 0            # recency, for ordering and eviction
 
 
-_entries: dict[str, Attempt] = {}
-_seq = 0
-# Per model: answered rounds so far, and whether any carried reasoning.
-_rounds: dict[str, int] = {}
-_reasoned: set[str] = set()
+@dataclass
+class _Ledger:
+    entries: dict[str, Attempt] = field(default_factory=dict)
+    seq: int = 0
+    # Per model: answered rounds so far, and whether any carried reasoning.
+    rounds: dict[str, int] = field(default_factory=dict)
+    reasoned: set[str] = field(default_factory=set)
+
+
+def _ledger() -> _Ledger:
+    return state("attempt_ledger", _Ledger)
+
+
 #: Reasoning-free rounds before a model counts as keeping no scratchpad.
 SILENT_ROUNDS = 3
 
 
 def reset() -> None:
-    global _seq
-    _entries.clear()
-    _seq = 0
-    _rounds.clear()
-    _reasoned.clear()
+    ledger = _ledger()
+    ledger.entries.clear()
+    ledger.seq = 0
+    ledger.rounds.clear()
+    ledger.reasoned.clear()
 
 
 def note_round(model: str, reasoning_chars: int) -> None:
     """Record one answered request: did *model* show any reasoning?"""
-    _rounds[model] = _rounds.get(model, 0) + 1
+    ledger = _ledger()
+    ledger.rounds[model] = ledger.rounds.get(model, 0) + 1
     if reasoning_chars > 0:
-        _reasoned.add(model)
+        ledger.reasoned.add(model)
 
 
 def reasoning_free(model: str) -> bool:
     """True once *model* has answered SILENT_ROUNDS times with no reasoning."""
-    return model not in _reasoned and _rounds.get(model, 0) >= SILENT_ROUNDS
+    ledger = _ledger()
+    return model not in ledger.reasoned and ledger.rounds.get(model, 0) >= SILENT_ROUNDS
 
 
 def _display_action(name: str, args) -> str:
@@ -202,18 +214,19 @@ def _display_action(name: str, args) -> str:
 
 def record(name: str, args, result, purpose: str = "") -> Attempt:
     """Count one executed call. Returns its (updated) entry."""
-    global _seq
-    _seq += 1
+    ledger = _ledger()
+    ledger.seq += 1
+    entries = ledger.entries
     key = action_key(name, args)
-    entry = _entries.get(key)
+    entry = entries.get(key)
     if entry is None:
         entry = Attempt(tool=name, action=_display_action(name, args))
-        _entries[key] = entry
-        if len(_entries) > _MAX_ENTRIES:
-            victim = min(_entries, key=lambda k: (_entries[k].count, _entries[k].seq))
-            _entries.pop(victim, None)
+        entries[key] = entry
+        if len(entries) > _MAX_ENTRIES:
+            victim = min(entries, key=lambda k: (entries[k].count, entries[k].seq))
+            entries.pop(victim, None)
     entry.count += 1
-    entry.seq = _seq
+    entry.seq = ledger.seq
     if purpose:
         entry.purpose = purpose.strip()[:_SHOW_OUTCOME]
     checksum = outcome_checksum(result)
@@ -224,7 +237,7 @@ def record(name: str, args, result, purpose: str = "") -> Attempt:
 
 
 def get(name: str, args) -> Attempt | None:
-    return _entries.get(action_key(name, args))
+    return _ledger().entries.get(action_key(name, args))
 
 
 def outcome_repeated(entry: Attempt | None) -> bool:
@@ -254,7 +267,7 @@ def describe(entry: Attempt) -> str:
 
 def render(min_count: int = 2, limit: int = 12, max_chars: int = 1800) -> str:
     """The repeated actions so far, most repeated first; "" when none."""
-    rows = [e for e in _entries.values() if e.count >= min_count]
+    rows = [e for e in _ledger().entries.values() if e.count >= min_count]
     if not rows:
         return ""
     rows.sort(key=lambda e: (-e.count, -e.seq))

@@ -8,12 +8,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.core.session_scope import state
 from agent.tools import register
 
 _VALID_OUTCOMES = {"good", "bad", "ok"}
 
 _config = None
-_session_id: str | None = None
+
+def _session() -> dict[str, str]:
+    return state("rate_session", dict)
+
 
 
 def setup(config) -> None:
@@ -22,8 +26,7 @@ def setup(config) -> None:
 
 
 def set_session(session_id: str) -> None:
-    global _session_id
-    _session_id = session_id
+    _session()["id"] = session_id
 
 
 def _get_store():
@@ -81,7 +84,7 @@ def rate_session(
     if voter not in ("agent", "user"):
         voter = "agent"
 
-    sid = session_id or _session_id
+    sid = session_id or _session().get("id")
     if not sid:
         return {"error": "No session active. Provide session_id."}
 

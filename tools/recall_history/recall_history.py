@@ -7,15 +7,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.core.session_scope import state
 from agent.tools import register
-
-_qa_logger = None  # Set by setup() when a session is active.
-
 
 def setup(qa_logger) -> None:
     """Wire the per-session QALogger. Called by Agent.set_session_id."""
-    global _qa_logger
-    _qa_logger = qa_logger
+    _session()["qa_logger"] = qa_logger
+
+
+def _session() -> dict:
+    return state("recall_history", dict)
 
 
 @register(
@@ -51,6 +52,7 @@ def recall_history(
     from_turn: int | None = None,
     include_responses: bool = False,
 ) -> dict[str, Any]:
+    _qa_logger = _session().get("qa_logger")
     if _qa_logger is None:
         return {
             "error": "No session active.",
