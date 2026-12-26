@@ -2,3 +2,5 @@
 a4bc0cc1a996b0d38dfa2511a4612418860bd456:tests/unit/test_redaction.py:jwt:50
 # Fake curl Authorization header test fixture in tests/unit/test_query_gate.py
 2b8db6fe052b41de91dd5ec511da5e971ee705f3:tests/unit/test_query_gate.py:curl-auth-header:50
+# Fake API key test fixture in tests/unit/test_permission_rules_review.py
+20556555a2dfed864b5161286294140f223aa8d8:tests/unit/test_permission_rules_review.py:generic-api-key:133
