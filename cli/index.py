@@ -370,23 +370,34 @@ def cmd_index_update(args, config):
     # index_directory() already skips unchanged files by mtime and then by
     # content checksum, which is the same saving computed from the right input,
     # so the shortcut bought only a directory walk and cost correctness.
-    stats = index_directory(root=config.tools.working_dir, store=store, embedder=embedder, cfg=config.rag)
+    from agent.rag.chunker import CHUNKER_VERSION
+    code_store = None
+    if config.summarization.enabled:
+        from agent.rag.code_store import CodeStore
+        code_store = CodeStore(config.summarization.db_path,
+                               file_rollups=config.summarization.file_rollups)
+    outdated = len(store.outdated_paths(CHUNKER_VERSION))
+    if outdated:
+        console.print(f"{outdated} files were split into chunks by an older version — redoing them. "
+                      "[dim]Summaries of unchanged chunks are kept.[/dim]")
+    stats = index_directory(root=config.tools.working_dir, store=store, embedder=embedder, cfg=config.rag,
+                            code_store=code_store, rechunk_outdated=True)
     emb_summary = ""
     if embedder.call_count > 0:
         emb_summary = f"  [dim]emb: {embedder.call_count} vecs @ {embedder.rate:.1f}/s ({embedder.endpoint})[/dim]"
     console.print(f"Updated: {stats['indexed']} files re-indexed, {stats['skipped']} unchanged.{emb_summary}")
     if not store.embedding_mismatch(config.embeddings.model, config.embeddings.dimensions):
-        from agent.rag.indexer import embed_missing
+        from agent.rag.indexer import embed_missing, embed_missing_memory
         gap = embed_missing(store, embedder)
         if gap["missing"]:
             console.print(f"Embedded {gap['embedded']} of {gap['missing']} chunks that had no vector"
                           + (f" ({gap['failed']} left — embedder failed)" if gap["failed"] else ""))
+        notes = embed_missing_memory(config, embedder)
+        if notes:
+            console.print(f"Embedded {notes} memory entries that had no vector")
 
     # Resume any pending summarization left over from an interrupted run.
-    if config.summarization.enabled:
-        from agent.rag.code_store import CodeStore
-        code_store = CodeStore(config.summarization.db_path,
-                           file_rollups=config.summarization.file_rollups)
+    if code_store is not None:
         by_status = code_store.stats().get("by_status", {})
         pending = by_status.get("pending", 0) + by_status.get("stale", 0)
         if pending:
@@ -462,6 +473,11 @@ def cmd_index_reembed(args, config):
             + (f"  [yellow]{result['failed']} failed (no vector) — "
                f"`agent index --update` retries them.[/yellow]" if result["failed"] else "")
         )
+        from agent.rag.embedder import Embedder
+        from agent.rag.indexer import embed_missing_memory
+        notes = embed_missing_memory(config, Embedder(config.embeddings))
+        if notes:
+            console.print(f"Embedded {notes} memory entries that had no vector")
     store.close()
     if result["aborted"]:
         raise SystemExit(1)

@@ -156,6 +156,10 @@ class ArchiveStore:
         return len(rowids)
 
     def search(self, query: str, top_k: int = 20) -> list[dict]:
+        from agent.core.sqlite_util import fts_query
+        query = fts_query(query)
+        if not query:
+            return []
         try:
             rows = self._conn().execute("""
                 SELECT c.id, c.path, c.language, c.node_type, c.name,

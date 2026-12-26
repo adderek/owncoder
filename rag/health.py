@@ -58,6 +58,8 @@ def check(store: "VectorStore", root: str, *, embed_model: str = "", files: bool
         "last_index_at": float(last) if last else None,
         "last_pass_at": float(store.get_meta("last_pass_at") or 0) or None,
     }
+    from agent.rag.chunker import CHUNKER_VERSION
+    h["outdated_files"] = len(store.outdated_paths(CHUNKER_VERSION))
     if files:
         from agent.rag.indexer import pending_files
         p = pending_files(root=str(root_path), store=store, cfg=cfg)
@@ -82,6 +84,9 @@ def defects(h: dict) -> list[str]:
                    "semantic search; agent index --update fills them (needs an embedder)")
     if cov.get("orphans"):
         out.append(f"{cov['orphans']} embeddings without a chunk")
+    if h.get("outdated_files"):
+        out.append(f"{h['outdated_files']} files were split into chunks by an older version, which "
+                   "lost or shifted some text; agent index --update redoes them (needs an embedder)")
     if not h["root_ok"]:
         out.append(f"index built for root {h['index_root']} — paths may not resolve here")
     if not h["model_ok"]:

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from .chunker import (
     chunk_file, LANGUAGE_MAP, TREE_SITTER_LANG, CHUNK_NODE_TYPES,
-    is_text_candidate, TEXT_MAX_BYTES,
+    is_text_candidate, TEXT_MAX_BYTES, CHUNKER_VERSION,
 )
 
 if TYPE_CHECKING:
@@ -178,24 +178,39 @@ def _mtime_or_none(fpath: Path) -> float | None:
 
 _BATCH_SIZE = 32
 
+# mtime of chunks whose file is not completely stored yet. No file has it, so a
+# pass cut short leaves the file pending instead of current with half its chunks.
+_INCOMPLETE = -1.0
+
+
+def _unchanged_content(store, code_store, rel: str, checksum: str | None) -> bool:
+    """True when the chunks stored for *rel* already hold this content, so only
+    its mtime moved. Asks about this path only: the same content under another
+    path says nothing about whether this one is indexed."""
+    if not checksum or store.get_mtime(rel) == _INCOMPLETE:
+        return False
+    if store.file_checksum(rel, CHUNKER_VERSION) != checksum:
+        return False
+    return code_store is None or code_store.get_file_record(rel) is not None
+
 
 def _chunk_and_embed(
     fpath: Path,
     rel: str,
-    mtime: float,
     embedder: "Embedder",
     cfg: "RAGConfig",
     git_hash: str | None,
-) -> tuple[str, list[dict], float, int]:
+) -> tuple[str, list[dict], str | None, int]:
     """Chunk a file and embed all batches. Safe to call from a worker thread.
 
-    Returns (rel, chunks, mtime, embedded) — `embedded` counts the chunks that
+    Returns (rel, chunks, checksum, embedded) — `embedded` counts the chunks that
     got a vector. A failed batch still returns its chunks so they stay
     keyword-searchable; the caller aggregates the shortfall into one warning.
     """
+    checksum = _fast_file_checksum(str(fpath))
     chunks = chunk_file(str(fpath), cfg)
     if not chunks:
-        return rel, [], mtime, 0
+        return rel, [], checksum, 0
     for chunk in chunks:
         chunk["path"] = rel
     embedded = 0
@@ -211,9 +226,9 @@ def _chunk_and_embed(
         except Exception:
             log.debug("embedding batch of %d failed", len(batch), exc_info=True)
         for chunk in batch:
-            chunk["mtime"] = mtime
+            chunk["mtime"] = _INCOMPLETE
             chunk["git_hash"] = git_hash
-    return rel, chunks, mtime, embedded
+    return rel, chunks, checksum, embedded
 
 
 def index_directory(
@@ -227,7 +242,15 @@ def index_directory(
     git_hash: str | None = None,
     progress_cb=None,
     code_store=None,
+    rechunk_outdated: bool = False,
 ) -> dict:
+    """Bring the index in line with the files under *root*.
+
+    *rechunk_outdated* also redoes unchanged files whose chunks an older chunker
+    made. It is not the default because that may be the whole project, and
+    background passes must stay small. Unlike *force* it reuses the summaries of
+    chunks whose text did not change.
+    """
     root_path = Path(root).resolve()
     exclude = exclude or []
 
@@ -313,10 +336,13 @@ def index_directory(
 
     # Pre-load in-memory dedup state from code_store to avoid per-chunk DB queries.
     dedup_cache: dict | None = None          # {obj_cs: unit_dict} for O(1) leaf lookup
-    described_file_checksums: set | None = None  # content_checksums of fully-described files
     if code_store is not None and not force:
         dedup_cache = code_store.load_described_checksum_map()
-        described_file_checksums = code_store.get_described_content_checksums()
+    outdated: set[str] = set()
+    if rechunk_outdated and not force:
+        # Files recorded without chunks too: before 2026-12-26 a renamed or
+        # copied file could end up that way.
+        outdated = store.outdated_paths(CHUNKER_VERSION) | set(store.list_mtime_only_paths())
 
     if embed_workers <= 1:
         # Serial path: embed per batch → commit per batch (best crash recovery).
@@ -331,20 +357,16 @@ def index_directory(
             if not force:
                 stored_mtime = store.get_mtime(rel)
                 if stored_mtime is not None and abs(stored_mtime - mtime) < 0.001:
-                    skipped += 1
-                    continue
-
-            # File-level skip: if content_checksum matches a fully-described file,
-            # skip chunking + embedding entirely.
-            if described_file_checksums is not None:
-                try:
-                    file_cs = _fast_file_checksum(abs_path)
-                    if file_cs and file_cs in described_file_checksums:
-                        store.touch_mtime(rel, mtime)
+                    if rel not in outdated:
                         skipped += 1
                         continue
-                except OSError:
-                    pass
+
+            # Touched but not changed: nothing to chunk or embed.
+            file_cs = _fast_file_checksum(abs_path)
+            if not force and _unchanged_content(store, code_store, rel, file_cs):
+                store.touch_mtime(rel, mtime)
+                skipped += 1
+                continue
 
             store.delete_by_path(rel)
             if abs_path != rel:
@@ -365,8 +387,6 @@ def index_directory(
                     got = 0
                     for chunk, emb in zip(batch, embeddings):
                         chunk["embedding"] = emb
-                        chunk["mtime"] = mtime
-                        chunk["git_hash"] = git_hash
                         got += 1 if emb else 0
                     embed_ok += got
                     embed_failed += len(batch) - got
@@ -375,9 +395,9 @@ def index_directory(
                 except Exception:
                     embed_failed += len(batch)
                     log.debug("embedding batch of %d failed", len(batch), exc_info=True)
-                    for chunk in batch:
-                        chunk["mtime"] = mtime
-                        chunk["git_hash"] = git_hash
+                for chunk in batch:
+                    chunk["mtime"] = _INCOMPLETE
+                    chunk["git_hash"] = git_hash
                 store.upsert_many(batch, fresh=True)
 
             total_chunks += len(chunks)
@@ -393,6 +413,9 @@ def index_directory(
                 dedup_cross += ds["dedup_cross"]
                 if dedup_cache is not None:
                     dedup_cache.update(ds.get("new_described", {}))
+            if file_cs:
+                store.set_file_state(rel, file_cs, CHUNKER_VERSION)
+            store.touch_mtime(rel, mtime)
             if progress_cb:
                 progress_cb(rel, len(chunks), dedup=ds)
 
@@ -401,7 +424,7 @@ def index_directory(
         # Chunking + embedding runs in the thread pool; SQLite writes stay on main thread.
         from concurrent.futures import ThreadPoolExecutor
 
-        work: list[tuple[str, str, float, object]] = []  # (rel, abs_path, mtime, future|None)
+        work: list[tuple[str, str, float, object]] = []  # (rel, abs_path, mtime, future)
         executor = ThreadPoolExecutor(max_workers=embed_workers)
         try:
             for fpath in files:
@@ -413,38 +436,29 @@ def index_directory(
                     continue
                 if not force:
                     stored_mtime = store.get_mtime(rel)
-                    if stored_mtime is not None and abs(stored_mtime - mtime) < 0.001:
+                    if (stored_mtime is not None and abs(stored_mtime - mtime) < 0.001
+                            and rel not in outdated):
                         skipped += 1
-                        work.append((rel, abs_path, mtime, None))
                         continue
-                    # File-level skip via content checksum.
-                    if described_file_checksums is not None:
-                        try:
-                            file_cs = _fast_file_checksum(abs_path)
-                            if file_cs and file_cs in described_file_checksums:
-                                store.touch_mtime(rel, mtime)
-                                skipped += 1
-                                work.append((rel, abs_path, mtime, None))
-                                continue
-                        except OSError:
-                            pass
-                future = executor.submit(_chunk_and_embed, fpath, rel, mtime, embedder, cfg, git_hash)
+                    if _unchanged_content(store, code_store, rel, _fast_file_checksum(abs_path)):
+                        store.touch_mtime(rel, mtime)
+                        skipped += 1
+                        continue
+                future = executor.submit(_chunk_and_embed, fpath, rel, embedder, cfg, git_hash)
                 work.append((rel, abs_path, mtime, future))
 
             for rel, abs_path, mtime, future in work:
-                if future is None:
-                    continue
-                _, chunks, _, emb_n = future.result()
+                _, chunks, file_cs, emb_n = future.result()
                 embed_ok += emb_n
                 if emb_n:
                     _stamp_early()
                 embed_failed += len(chunks) - emb_n
-                if not chunks:
-                    store.set_file_mtime(rel, mtime)
-                    continue
                 store.delete_by_path(rel)
                 if abs_path != rel:
                     store.delete_by_path(abs_path)  # clean up legacy absolute-path entries
+                if not chunks:
+                    store.set_file_mtime(rel, mtime)
+                    continue
                 for i in range(0, len(chunks), _BATCH_SIZE):
                     store.upsert_many(chunks[i:i + _BATCH_SIZE], fresh=True)
                 total_chunks += len(chunks)
@@ -459,6 +473,9 @@ def index_directory(
                     dedup_cross += ds["dedup_cross"]
                     if dedup_cache is not None:
                         dedup_cache.update(ds.get("new_described", {}))
+                if file_cs:
+                    store.set_file_state(rel, file_cs, CHUNKER_VERSION)
+                store.touch_mtime(rel, mtime)
                 if progress_cb:
                     progress_cb(rel, len(chunks), dedup=ds)
         finally:
@@ -556,6 +573,21 @@ def embed_missing(store, embedder, limit: int = 0) -> dict:
             out["failed"] = len(rows) - out["embedded"]
             break
     return out
+
+
+def embed_missing_memory(config, embedder) -> int:
+    """The same for the project's notes, rules and session summaries."""
+    from agent.memory.store import MemoryStore
+    path = Path(config.tools.working_dir) / config.tools.agent_dir / "memory.db"
+    if not path.exists():
+        return 0
+    store = MemoryStore(path)
+    try:
+        if store.vector_dims not in (None, config.embeddings.dimensions):
+            store.reset_vectors(config.embeddings.dimensions)
+        return embed_missing(store, embedder)["embedded"]
+    finally:
+        store.close()
 
 
 def _cos(a, b) -> float:

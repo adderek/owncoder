@@ -9,6 +9,7 @@ import pytest
 
 from agent.config import Config
 from agent.rag import health
+from agent.rag.chunker import CHUNKER_VERSION
 from agent.rag.store import VectorStore
 
 
@@ -28,6 +29,7 @@ def env(tmp_path, monkeypatch):
     store.upsert_many([{"id": "c1", "path": "a.py", "language": "python", "node_type": "function",
                           "name": "a", "start_line": 1, "end_line": 2,
                           "content": "def a():\n    return 1", "mtime": os.path.getmtime(root / "a.py")}])
+    store.set_file_state("a.py", "cs", CHUNKER_VERSION)
     store.set_file_mtime("empty.py", os.path.getmtime(root / "empty.py"))   # legit chunkless file
     store.set_file_mtime("rag/__init__.py", now)                           # other root (agent/…)
     store.set_file_mtime("gone.py", now)                                   # deleted

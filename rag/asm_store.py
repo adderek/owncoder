@@ -131,24 +131,18 @@ class AsmStore:
         self._setup_conn(self._conn)
 
     def _read_vec_dims(self) -> int | None:
-        row = self._conn.execute(
-            "SELECT value FROM _asm_meta WHERE key = 'vec_asm_dims'"
-        ).fetchone()
-        return int(row["value"]) if row else None
+        from agent.core.sqlite_util import vec_table_dims
+        return vec_table_dims(self._conn, "vec_asm_units")
 
     def _ensure_vec_table(self, dims: int) -> None:
         conn = self._conn  # thread-local connection
         try:
-            import sqlite_vec
+            import sqlite_vec  # noqa: F401
         except Exception as e:
             raise RuntimeError(f"Failed to load sqlite-vec: {e}") from e
-        conn.execute(f"""
-            CREATE VIRTUAL TABLE IF NOT EXISTS vec_asm_units USING vec0(
-                unit_id TEXT PRIMARY KEY,
-                embedding float[{dims}] distance_metric=cosine
-            )
-        """)
         if self._vec_dims != dims:
+            from agent.core.sqlite_util import ensure_vec_table
+            ensure_vec_table(conn, "vec_asm_units", "unit_id", dims)
             conn.execute(
                 "INSERT OR REPLACE INTO _asm_meta(key, value) VALUES ('vec_asm_dims', ?)",
                 (str(dims),),

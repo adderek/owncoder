@@ -15,6 +15,7 @@ once. Applied per connection:
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import time
 
@@ -101,3 +102,52 @@ def open_threadlocal_conn(
         finally:
             conn.enable_load_extension(False)
     return conn
+
+
+def fts_query(text: str, *, match_all: bool = False) -> str:
+    """User or model text as an FTS5 MATCH expression, "" when it has no words.
+
+    Raw text is a syntax error to FTS5 as soon as it holds punctuation
+    (``load_session()``), and several words mean "all of them". Each word is
+    quoted and any of them may match; bm25 ranks the hits. ``foo*`` stays a
+    prefix search. *match_all* keeps the all-words rule, for duplicate checks.
+    """
+    words = list(dict.fromkeys(re.findall(r"\w+\*?", text or "")))
+    long_words = [w for w in words if len(w.rstrip("*")) > 2]
+    if long_words and not match_all:
+        words = long_words
+    terms = [f'"{w[:-1]}"*' if w.endswith("*") else f'"{w}"' for w in words[:64]]
+    return (" AND " if match_all else " OR ").join(terms)
+
+
+def vec_table_dims(conn: sqlite3.Connection, table: str) -> int | None:
+    """Width of the vectors a vec0 *table* really holds; None when there is none.
+
+    Read from the table itself: the width a store wrote in its metadata could
+    disagree with it after an embedding-model change, and then every insert and
+    every search failed for good.
+    """
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()
+    m = re.search(r"float\[(\d+)\]", (row[0] or "") if row else "")
+    return int(m.group(1)) if m else None
+
+
+def ensure_vec_table(conn: sqlite3.Connection, table: str, id_col: str, dims: int) -> None:
+    """Create vec0 *table* for *dims*-wide vectors, replacing one of another width.
+
+    Vectors of two widths cannot be compared, so the old ones are of no use to
+    the embedding model now in place.
+    """
+    have = vec_table_dims(conn, table)
+    if have == dims:
+        return
+    if have is not None:
+        logger.warning("%s: embedding width changed (%d -> %d); the old vectors are dropped",
+                       table, have, dims)
+        conn.execute(f"DROP TABLE {table}")
+    conn.execute(f"""
+        CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING vec0(
+            {id_col} TEXT PRIMARY KEY,
+            embedding float[{dims}] distance_metric=cosine
+        )
+    """)

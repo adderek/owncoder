@@ -411,17 +411,7 @@ class Agent:
         if store is None:
             return
         if self.embedder is None:
-            # FTS-only fallback. Raw user text breaks fts5 MATCH syntax
-            # (punctuation, quotes), so reduce it to an OR of word tokens.
-            import re as _re
-            # \w (unicode) — ASCII-only class split words like "prasówka"
-            # into fragments that never match fts5 unicode61 tokens.
-            tokens = _re.findall(r"\w{3,}", query)[:12]
-            if not tokens:
-                return
-            hits = store.fts_search(
-                " OR ".join(f'"{t}"' for t in tokens), scope="note", top_k=top_k
-            )
+            hits = store.fts_search(query, scope="note", top_k=top_k)
         else:
             if embedding is None:
                 try:

@@ -206,7 +206,7 @@ def _dedup_action(store, rule_text: str, embedding) -> str | None:
                 return results[0]["id"]
 
     # FTS fallback: BM25 is negative, more negative = better match.
-    fts = store.fts_search(rule_text, scope="behavioral_rule", top_k=1)
+    fts = store.fts_search(rule_text, scope="behavioral_rule", top_k=1, match_all=True)
     if fts:
         bm25 = fts[0].get("score", 0.0)
         if bm25 < _FTS_SKIP_THRESHOLD:

@@ -63,6 +63,14 @@ class VectorStore:
                 path TEXT PRIMARY KEY,
                 mtime REAL NOT NULL
             );
+
+            -- What the stored chunks of a file were made from. Written once the
+            -- whole file is stored.
+            CREATE TABLE IF NOT EXISTS file_state (
+                path TEXT PRIMARY KEY,
+                checksum TEXT NOT NULL,
+                chunker INTEGER NOT NULL
+            );
         """)
         conn.commit()
 
@@ -308,6 +316,7 @@ class VectorStore:
     def delete_by_path(self, path: str) -> None:
         conn = self._conn()
         conn.execute("DELETE FROM file_mtimes WHERE path = ?", (path,))
+        conn.execute("DELETE FROM file_state WHERE path = ?", (path,))
         rows = conn.execute("SELECT id, rowid FROM chunks WHERE path = ?", (path,)).fetchall()
         if not rows:
             conn.commit()
@@ -414,6 +423,26 @@ class VectorStore:
             return
         self.set_file_mtime(path, mtime)
 
+    def set_file_state(self, path: str, checksum: str, chunker: int) -> None:
+        conn = self._conn()
+        conn.execute("INSERT OR REPLACE INTO file_state(path, checksum, chunker) VALUES (?, ?, ?)",
+                     (path, checksum, chunker))
+        conn.commit()
+
+    def file_checksum(self, path: str, chunker: int) -> str | None:
+        """Checksum of the content *path*'s chunks hold, None when unknown, when
+        the file has no chunks, or when another chunker version made them."""
+        row = self._conn().execute(
+            "SELECT checksum FROM file_state WHERE path = ? AND chunker = ? "
+            "AND EXISTS (SELECT 1 FROM chunks WHERE path = ?)", (path, chunker, path)).fetchone()
+        return row["checksum"] if row else None
+
+    def outdated_paths(self, chunker: int) -> set[str]:
+        """Files whose chunks were made by another version of the chunker."""
+        return {r["path"] for r in self._conn().execute(
+            "SELECT DISTINCT path FROM chunks WHERE path NOT IN "
+            "(SELECT path FROM file_state WHERE chunker = ?)", (chunker,)).fetchall()}
+
     def list_mtime_only_paths(self) -> list[str]:
         """Visited-but-chunkless paths (empty files etc.) — prune must see these too."""
         rows = self._conn().execute(
@@ -491,6 +520,10 @@ class VectorStore:
         return [{"score": 1.0 - row["distance"] / 2.0, **dict(row)} for row in rows]
 
     def fts_search(self, query: str, top_k: int = 20) -> list[dict]:
+        from agent.core.sqlite_util import fts_query
+        query = fts_query(query)
+        if not query:
+            return []
         try:
             rows = self._conn().execute("""
                 SELECT c.id, c.path, c.language, c.node_type, c.name,

@@ -71,8 +71,13 @@ _OPTIONAL_GRAMMARS = frozenset(
 )
 
 
-def _chunk_id(path: str, start_byte: int) -> str:
-    return hashlib.sha256(f"{path}:{start_byte}".encode()).hexdigest()[:16]
+# Bump when chunk text for an unchanged file changes: `agent index --update`
+# then re-chunks files stored by an older version.
+CHUNKER_VERSION = 2
+
+
+def _chunk_id(path: str, where: int | str) -> str:
+    return hashlib.sha256(f"{path}:{where}".encode()).hexdigest()[:16]
 
 
 def _get_parser(language: str):
@@ -125,7 +130,59 @@ def _extract_name(node, language: str) -> str | None:
     for child in node.children:
         if child.type in ("identifier", "name", "type_identifier"):
             return child.text.decode("utf-8", errors="replace")
+    if node.type == "decorated_definition":
+        definition = node.child_by_field_name("definition")
+        if definition is not None:
+            return _extract_name(definition, language)
     return None
+
+
+def _numbered(content: str) -> list[tuple[int, str]]:
+    """(line number, line with its newline). Splits on newlines only, as
+    tree-sitter does: str.splitlines also breaks on form feeds and U+2028,
+    which shifted every later line number."""
+    lines = content.split("\n")
+    last = lines.pop()
+    out = [(i, line + "\n") for i, line in enumerate(lines, 1)]
+    if last:
+        out.append((len(lines) + 1, last))
+    return out
+
+
+def _pieces(lines: list[tuple[int, str]], cfg: "RAGConfig",
+            keep_small: bool = False) -> list[tuple[int, int, str]]:
+    """Cut numbered lines into consecutive (start, end, text) pieces of at most
+    ``chunk_max_tokens``, losing none: a piece ends at a line boundary, a single
+    longer line is cut inside, and a tail under ``chunk_min_tokens`` joins the
+    piece before it. Lines that make up less than the minimum altogether give
+    nothing unless *keep_small*.
+    """
+    limit = max(cfg.chunk_max_tokens * 4, 1)
+    out: list[tuple[int, int, str]] = []
+    buf: list[tuple[int, str]] = []
+    size = 0
+
+    def flush() -> None:
+        nonlocal buf, size
+        if buf:
+            out.append((buf[0][0], buf[-1][0], "".join(t for _, t in buf)))
+        buf, size = [], 0
+
+    for no, line in lines:
+        if size + len(line) > limit:
+            flush()
+        while len(line) > limit:
+            out.append((no, no, line[:limit]))
+            line = line[limit:]
+        if line:
+            buf.append((no, line))
+            size += len(line)
+    if out and size // 4 < cfg.chunk_min_tokens and buf:
+        start, _, text = out[-1]
+        out[-1] = (start, buf[-1][0], text + "".join(t for _, t in buf))
+    elif size // 4 >= cfg.chunk_min_tokens or keep_small:
+        flush()
+    return [p for p in out if p[2].strip()]
 
 
 def _parse_with_tree_sitter(content: str, language: str, path: str, cfg: "RAGConfig") -> list[dict]:
@@ -133,16 +190,31 @@ def _parse_with_tree_sitter(content: str, language: str, path: str, cfg: "RAGCon
     if parser is None:
         return _fallback_chunks(content, path, language, cfg)
 
-    tree = parser.parse(content.encode("utf-8", errors="replace"))
-    root = tree.root_node
+    # Node offsets are byte offsets, so text is cut from the bytes.
+    data = content.encode("utf-8", errors="replace")
+    root = parser.parse(data).root_node
 
     target_types = set(CHUNK_NODE_TYPES.get(language, []))
-    chunks = []
+    chunks: list[dict] = []
+    big_classes: list[tuple] = []  # (node, chunk)
+    chunked_spans: dict[str, list[tuple[int, int]]] = {}  # parent chunk id ("" = none) -> lines
+    lines = _numbered(content)
 
-    lines = content.splitlines(keepends=True)
-
-    def node_text(node) -> str:
-        return content[node.start_byte:node.end_byte]
+    def add(node, node_type: str, start: int, end: int, text: str, parent: str | None,
+            part: int = 0) -> dict:
+        chunk = {
+            "id": _chunk_id(path, f"{node.start_byte}+{part}" if part else node.start_byte),
+            "path": path,
+            "language": language,
+            "node_type": node_type,
+            "name": _extract_name(node, language),
+            "start_line": start,
+            "end_line": end,
+            "content": text,
+            "parent_chunk_id": parent,
+        }
+        chunks.append(chunk)
+        return chunk
 
     # Iterative DFS to avoid Python recursion limits on deeply nested ASTs.
     # Stack carries (node, depth, parent_chunk_id) so methods know their class.
@@ -150,13 +222,28 @@ def _parse_with_tree_sitter(content: str, language: str, path: str, cfg: "RAGCon
     while stack:
         node, depth, parent_chunk_id = stack.pop()
         if node.type in target_types and depth <= 2:
-            text = node_text(node)
+            text = data[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
             token_count = _count_tokens_approx(text)
             if token_count < cfg.chunk_min_tokens:
                 continue
-            name = _extract_name(node, language)
-            chunk_id = _chunk_id(path, node.start_byte)
-            if "class" in node.type:
+            first, last = node.start_point[0] + 1, node.end_point[0] + 1
+            is_class = "class" in node.type
+            node_type = node.type + "_header" if is_class else node.type
+            if token_count <= cfg.chunk_max_tokens:
+                chunk = add(node, node_type, first, last, text, parent_chunk_id)
+            elif is_class:
+                # Text is filled in below, once it is known which methods got
+                # chunks of their own.
+                chunk = add(node, node_type, first, last, "", parent_chunk_id)
+                big_classes.append((node, chunk))
+            else:
+                numbered = [(first + n - 1, t) for n, t in _numbered(text)]
+                chunk = None
+                for part, (s, e, piece) in enumerate(_pieces(numbered, cfg)):
+                    made = add(node, node_type, s, e, piece, parent_chunk_id, part)
+                    chunk = chunk or made
+            chunked_spans.setdefault(parent_chunk_id or "", []).append((first, last))
+            if is_class:
                 method_children = []
                 # Body nodes (block/class_body) contain methods as grandchildren
                 _body_types = {"block", "body", "class_body", "declaration_list"}
@@ -167,202 +254,92 @@ def _parse_with_tree_sitter(content: str, language: str, path: str, cfg: "RAGCon
                         for grandchild in child.children:
                             if grandchild.type in target_types:
                                 method_children.append(grandchild)
-                chunks.append({
-                    "id": chunk_id,
-                    "path": path,
-                    "language": language,
-                    "node_type": node.type + "_header",
-                    "name": name,
-                    "start_line": node.start_point[0] + 1,
-                    "end_line": node.end_point[0] + 1,
-                    "content": text[:cfg.chunk_max_tokens * 4],
-                    "parent_chunk_id": parent_chunk_id,
-                })
                 # Methods belong to this class chunk
                 for child in reversed(method_children):
-                    stack.append((child, depth + 1, chunk_id))
-                continue
-            if token_count > cfg.chunk_max_tokens:
-                text = text[:cfg.chunk_max_tokens * 4]
-            chunks.append({
-                "id": chunk_id,
-                "path": path,
-                "language": language,
-                "node_type": node.type,
-                "name": name,
-                "start_line": node.start_point[0] + 1,
-                "end_line": node.end_point[0] + 1,
-                "content": text,
-                "parent_chunk_id": parent_chunk_id,
-            })
+                    stack.append((child, depth + 1, chunk["id"]))
         else:
             for child in reversed(node.children):
                 stack.append((child, depth, parent_chunk_id))
 
-    covered_lines: set[int] = set()
-    for c in chunks:
-        covered_lines.update(range(c["start_line"], c["end_line"] + 1))
+    # A class too big for one chunk: its own lines plus the first line of every
+    # method that has a chunk. The bodies are in those chunks.
+    for node, chunk in big_classes:
+        inside: set[int] = set()
+        for first, last in chunked_spans.get(chunk["id"], ()):
+            inside.update(range(first + 1, last + 1))
+        own = [(n, t) for n, t in lines[chunk["start_line"] - 1:chunk["end_line"]] if n not in inside]
+        for part, (s, e, piece) in enumerate(_pieces(own, cfg, keep_small=True)):
+            if part == 0:
+                chunk.update(start_line=s, end_line=e, content=piece)
+            else:
+                add(node, chunk["node_type"], s, e, piece, chunk["parent_chunk_id"], part)
 
-    uncovered: list[str] = []
-    uncovered_bytes = 0
-    start_line = None
-    for i, line in enumerate(lines, 1):
-        if i not in covered_lines:
-            if start_line is None:
-                start_line = i
-            uncovered.append(line)
-            uncovered_bytes += len(line)
-            if uncovered_bytes // 4 >= cfg.chunk_max_tokens:
-                if uncovered_bytes // 4 >= cfg.chunk_min_tokens:
-                    chunks.append({
-                        "id": _chunk_id(path, start_line * 100),
-                        "path": path,
-                        "language": language,
-                        "node_type": "top_level",
-                        "name": None,
-                        "start_line": start_line,
-                        "end_line": i,
-                        "content": "".join(uncovered),
-                    })
-                uncovered = []
-                uncovered_bytes = 0
-                start_line = None
-        else:
-            if uncovered:
-                if uncovered_bytes // 4 >= cfg.chunk_min_tokens:
-                    chunks.append({
-                        "id": _chunk_id(path, (start_line or 1) * 100),
-                        "path": path,
-                        "language": language,
-                        "node_type": "top_level",
-                        "name": None,
-                        "start_line": start_line,
-                        "end_line": i - 1,
-                        "content": "".join(uncovered),
-                    })
-                uncovered = []
-                uncovered_bytes = 0
-                start_line = None
+    covered: set[int] = set()
+    for first, last in chunked_spans.get("", ()):
+        covered.update(range(first, last + 1))
 
-    if uncovered:
-        if uncovered_bytes // 4 >= cfg.chunk_min_tokens:
-            chunks.append({
-                "id": _chunk_id(path, (start_line or 1) * 100),
-                "path": path,
-                "language": language,
-                "node_type": "top_level",
-                "name": None,
-                "start_line": start_line,
-                "end_line": len(lines),
-                "content": "".join(uncovered),
-            })
+    # What is left is gathered across the functions in between, so an import or
+    # a constant standing alone is not dropped for being small. start_line and
+    # end_line then span those functions too.
+    rest = [(n, t) for n, t in lines if n not in covered]
+    for part, (s, e, piece) in enumerate(_pieces(rest, cfg)):
+        chunks.append({
+            "id": _chunk_id(path, f"top:{s}+{part}"),
+            "path": path,
+            "language": language,
+            "node_type": "top_level",
+            "name": None,
+            "start_line": s,
+            "end_line": e,
+            "content": piece,
+        })
 
     return chunks
+
+
+def _line_chunks(blocks: list[list[tuple[int, str]]], path: str, language: str,
+                 node_type: str, cfg: "RAGConfig") -> list[dict]:
+    chunks: list[dict] = []
+    for block in blocks:
+        for s, e, piece in _pieces(block, cfg):
+            chunks.append({
+                "id": _chunk_id(path, f"line:{s}+{len(chunks)}"),
+                "path": path,
+                "language": language,
+                "node_type": node_type,
+                "name": None,
+                "start_line": s,
+                "end_line": e,
+                "content": piece,
+            })
+    return chunks
+
+
+_ASM_LABEL = re.compile(r"^\s*\w+:")
 
 
 def _asm_chunks(content: str, path: str, cfg: "RAGConfig") -> list[dict]:
-    """Line-based chunking for assembly files using label boundaries."""
-    lines = content.splitlines(keepends=True)
-    chunks = []
-    current: list[str] = []
-    current_bytes = 0
-    start_line = 1
+    """Line-based chunking for assembly files using label boundaries.
 
-    label_re = re.compile(r"^\s*\w+:")
-
-    for i, line in enumerate(lines, 1):
-        is_label = label_re.match(line)
-        is_blank = not line.strip()
-
-        if (is_label or is_blank) and current:
-            if current_bytes // 4 >= cfg.chunk_min_tokens:
-                chunks.append({
-                    "id": _chunk_id(path, start_line),
-                    "path": path,
-                    "language": "asm",
-                    "node_type": "procedure",
-                    "name": None,
-                    "start_line": start_line,
-                    "end_line": i - 1,
-                    "content": "".join(current),
-                })
-            current = []
-            current_bytes = 0
-            start_line = i
-
-        current.append(line)
-        current_bytes += len(line)
-
-        if current_bytes // 4 >= cfg.chunk_max_tokens:
-            chunks.append({
-                "id": _chunk_id(path, start_line),
-                "path": path,
-                "language": "asm",
-                "node_type": "procedure",
-                "name": None,
-                "start_line": start_line,
-                "end_line": i,
-                "content": "".join(current),
-            })
-            current = []
-            current_bytes = 0
-            start_line = i + 1
-
-    if current:
-        if current_bytes // 4 >= cfg.chunk_min_tokens:
-            chunks.append({
-                "id": _chunk_id(path, start_line),
-                "path": path,
-                "language": "asm",
-                "node_type": "procedure",
-                "name": None,
-                "start_line": start_line,
-                "end_line": len(lines),
-                "content": "".join(current),
-            })
-
-    return chunks
+    A chunk ends before a label or a blank line, once it is big enough: smaller
+    blocks are joined with what follows instead of being dropped.
+    """
+    blocks: list[list[tuple[int, str]]] = [[]]
+    size = 0
+    for no, line in _numbered(content):
+        if size // 4 >= cfg.chunk_min_tokens and (_ASM_LABEL.match(line) or not line.strip()):
+            blocks.append([])
+            size = 0
+        blocks[-1].append((no, line))
+        size += len(line)
+    if size // 4 < cfg.chunk_min_tokens and len(blocks) > 1:
+        tail = blocks.pop()
+        blocks[-1] += tail
+    return _line_chunks(blocks, path, "asm", "procedure", cfg)
 
 
 def _fallback_chunks(content: str, path: str, language: str, cfg: "RAGConfig") -> list[dict]:
-    lines = content.splitlines(keepends=True)
-    chunks = []
-    current: list[str] = []
-    current_bytes = 0
-    start_line = 1
-
-    for i, line in enumerate(lines, 1):
-        current.append(line)
-        current_bytes += len(line)
-        if current_bytes // 4 >= cfg.chunk_max_tokens:
-            chunks.append({
-                "id": _chunk_id(path, start_line),
-                "path": path,
-                "language": language,
-                "node_type": "chunk",
-                "name": None,
-                "start_line": start_line,
-                "end_line": i,
-                "content": "".join(current),
-            })
-            current = []
-            current_bytes = 0
-            start_line = i + 1
-
-    if current:
-        if current_bytes // 4 >= cfg.chunk_min_tokens:
-            chunks.append({
-                "id": _chunk_id(path, start_line),
-                "path": path,
-                "language": language,
-                "node_type": "chunk",
-                "name": None,
-                "start_line": start_line,
-                "end_line": len(lines),
-                "content": "".join(current),
-            })
-
-    return chunks
+    return _line_chunks([_numbered(content)], path, language, "chunk", cfg)
 
 
 # Extensions that are always binary/generated — never worth sniffing.

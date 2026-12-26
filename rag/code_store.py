@@ -124,20 +124,14 @@ class CodeStore:
         self._run_ddl(self._conn)
 
     def _read_vec_dims(self) -> int | None:
-        row = self._conn.execute(
-            "SELECT value FROM _units_meta WHERE key = 'vec_units_dims'"
-        ).fetchone()
-        return int(row["value"]) if row else None
+        from agent.core.sqlite_util import vec_table_dims
+        return vec_table_dims(self._conn, "vec_units")
 
     def _ensure_vec_table(self, dims: int) -> None:
         conn = self._conn
-        conn.execute(f"""
-            CREATE VIRTUAL TABLE IF NOT EXISTS vec_units USING vec0(
-                unit_id   TEXT PRIMARY KEY,
-                embedding float[{dims}] distance_metric=cosine
-            )
-        """)
         if self._vec_dims != dims:
+            from agent.core.sqlite_util import ensure_vec_table
+            ensure_vec_table(conn, "vec_units", "unit_id", dims)
             conn.execute(
                 "INSERT OR REPLACE INTO _units_meta(key, value) VALUES ('vec_units_dims', ?)",
                 (str(dims),),
@@ -374,22 +368,6 @@ class CodeStore:
                  AND level = 0"""
         ).fetchall()
         return {r["object_checksum"]: dict(r) for r in rows}
-
-    def get_described_content_checksums(self) -> set[str]:
-        """Return set of content_checksums for files that are fully described."""
-        rows = self._conn.execute(
-            """SELECT f.content_checksum
-               FROM indexed_files f
-               WHERE f.content_checksum IS NOT NULL
-                 AND NOT EXISTS (
-                     SELECT 1 FROM units u
-                     WHERE u.path = f.path AND u.status != 'described'
-                 )
-                 AND EXISTS (
-                     SELECT 1 FROM units u WHERE u.path = f.path AND u.status = 'described'
-                 )"""
-        ).fetchall()
-        return {r["content_checksum"] for r in rows}
 
     def bulk_dedup_pending(self, analysis_date: float) -> int:
         """Resolve all pending units whose object_checksum already has a described match.

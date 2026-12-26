@@ -13,6 +13,7 @@ DB lives at a caller-specified path:
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -23,15 +24,9 @@ from typing import Any
 from agent.security import vault
 
 
-def _has_all_tags(tags_json: str | None, required: list[str]) -> bool:
-    if not required:
-        return True
-    try:
-        tags = json.loads(tags_json or "[]")
-    except Exception:
-        return False
-    tag_set = set(tags)
-    return all(t in tag_set for t in required)
+logger = logging.getLogger(__name__)
+
+_VEC0_MAX_K = 4096  # sqlite-vec refuses a larger k
 
 
 class MemoryStore:
@@ -106,21 +101,15 @@ class MemoryStore:
     # ── vec table ───────────────────────────────────────────────────────────
 
     def _read_vec_dims(self) -> int | None:
-        row = self._conn().execute(
-            "SELECT value FROM _meta WHERE key='embedding_dims'"
-        ).fetchone()
-        return int(row["value"]) if row else None
+        from agent.core.sqlite_util import vec_table_dims
+        return vec_table_dims(self._conn(), "vec_entries")
 
     def _ensure_vec(self, dims: int) -> bool:
         if self._vec_dims == dims:
             return True
         try:
-            self._conn().execute(f"""
-                CREATE VIRTUAL TABLE IF NOT EXISTS vec_entries USING vec0(
-                    entry_id TEXT PRIMARY KEY,
-                    embedding float[{dims}] distance_metric=cosine
-                )
-            """)
+            from agent.core.sqlite_util import ensure_vec_table
+            ensure_vec_table(self._conn(), "vec_entries", "entry_id", dims)
             self._conn().execute(
                 "INSERT OR REPLACE INTO _meta(key,value) VALUES('embedding_dims',?)",
                 (str(dims),),
@@ -185,6 +174,41 @@ class MemoryStore:
 
         self._commit(conn)
         return eid
+
+    # The two methods rag.indexer.embed_missing works through: entries saved while
+    # the embedder was down, or whose vectors a width change dropped, get theirs
+    # from the stored text.
+
+    def missing_vector_texts(self, limit: int = 0) -> list[tuple[str, str]]:
+        """(entry id, text) for entries without a vector; [] when vectors were
+        never used here."""
+        if self._vec_dims is None:
+            return []
+        sql = ("SELECT id, title, body FROM entries "
+               "WHERE id NOT IN (SELECT entry_id FROM vec_entries) ORDER BY rowid")
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        return [(r["id"], f"{r['title'] or ''}\n\n{r['body']}".strip()[:4000])
+                for r in self._conn().execute(sql).fetchall()]
+
+    @property
+    def vector_dims(self) -> int | None:
+        return self._vec_dims
+
+    def reset_vectors(self, dims: int) -> None:
+        """Replace the vector table with an empty one of width *dims*."""
+        self._ensure_vec(dims)
+
+    def write_embeddings(self, rows: list[tuple[str, list[float]]]) -> int:
+        import sqlite_vec
+        rows = [(eid, emb) for eid, emb in rows if emb and len(emb) == self._vec_dims]
+        conn = self._conn()
+        for eid, emb in rows:
+            conn.execute("DELETE FROM vec_entries WHERE entry_id=?", (eid,))
+            conn.execute("INSERT INTO vec_entries(entry_id,embedding) VALUES(?,?)",
+                         (eid, sqlite_vec.serialize_float32(emb)))
+        self._commit(conn)
+        return len(rows)
 
     def find_duplicate(self, scope: str, title: str, body: str) -> str | None:
         """Entry id of an existing entry with identical title+body, or None."""
@@ -308,8 +332,13 @@ class MemoryStore:
         scope: str | None = None,
         top_k: int = 10,
         tags_filter: list[str] | None = None,
+        match_all: bool = False,
     ) -> list[dict]:
-        if not query.strip():
+        """Keyword search for any word of *query*, or only entries holding every
+        word with *match_all*."""
+        from agent.core.sqlite_util import fts_query
+        query = fts_query(query, match_all=match_all)
+        if not query:
             return []
         conn = self._conn()
         tag_sql, tag_params = self._tag_filter_sql(tags_filter)
@@ -349,34 +378,39 @@ class MemoryStore:
         try:
             import sqlite_vec
             blob = sqlite_vec.serialize_float32(embedding)
+            scope_sql, scope_params = (" AND e.scope=?", [scope]) if scope else ("", [])
             conn = self._conn()
-            if scope:
+            total = conn.execute("SELECT count(*) FROM vec_entries").fetchone()[0]
+            # A nearest-neighbour query picks its k rows before scope and tags
+            # are looked at, so a crowded scope can push all others out of them.
+            # Ask for more until enough match or the table is exhausted.
+            k = top_k * 3
+            while True:
+                k = min(k, _VEC0_MAX_K)
                 rows = conn.execute(
                     f"""SELECT ve.entry_id, ve.distance, e.*
                        FROM vec_entries ve
                        JOIN entries e ON e.id = ve.entry_id
-                       WHERE ve.embedding MATCH ? AND k=? AND e.scope=?{tag_sql}
-                       ORDER BY ve.distance""",
-                    (blob, top_k * 3, scope, *tag_params),
+                       WHERE ve.embedding MATCH ? AND k=?{scope_sql}{tag_sql}
+                       ORDER BY ve.distance LIMIT ?""",
+                    (blob, k, *scope_params, *tag_params, top_k),
                 ).fetchall()
-            else:
+                if len(rows) >= top_k or k >= total or k == _VEC0_MAX_K:
+                    break
+                k *= 8
+            if len(rows) < top_k and k < total:
+                # Measure every matching entry: slow, but this is a big store.
                 rows = conn.execute(
-                    f"""SELECT ve.entry_id, ve.distance, e.*
-                       FROM vec_entries ve
-                       JOIN entries e ON e.id = ve.entry_id
-                       WHERE ve.embedding MATCH ? AND k=?{tag_sql}
-                       ORDER BY ve.distance""",
-                    (blob, top_k * 3, *tag_params),
+                    f"""SELECT ve.entry_id, vec_distance_cosine(ve.embedding, ?) AS distance, e.*
+                       FROM entries e
+                       JOIN vec_entries ve ON ve.entry_id = e.id
+                       WHERE 1{scope_sql}{tag_sql}
+                       ORDER BY distance LIMIT ?""",
+                    (blob, *scope_params, *tag_params, top_k),
                 ).fetchall()
-            result = [
-                {"score": 1.0 - r["distance"] / 2.0, **dict(r)} for r in rows
-            ]
-            if scope:
-                result = [r for r in result if r.get("scope") == scope]
-            if tags_filter:
-                result = [r for r in result if _has_all_tags(r.get("tags"), tags_filter)]
-            return result[:top_k]
+            return [{"score": 1.0 - r["distance"] / 2.0, **dict(r)} for r in rows]
         except Exception:
+            logger.warning("memory vector search failed", exc_info=True)
             return []
 
     def hybrid_search(
