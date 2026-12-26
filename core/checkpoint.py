@@ -15,13 +15,14 @@ State is held in memory and, when ``[checkpoints] persist`` is on, mirrored to
 ``.agent/checkpoints/`` by core/checkpoint_store.py so a checkpoint survives a
 crash or restart — which is exactly when a rollback is wanted. The in-memory
 structures stay the source of truth for a running session; the store is a
-write-through mirror that is read back once at session start.
+write-through mirror that is read back once at session start. It also gives out
+the ids and sequence numbers, which are shared by all agents of the project.
 """
 from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -110,6 +111,7 @@ def setup(config) -> None:
             auto=bool(item.get("auto", False)),
         )
         _checkpoints[cp.id] = cp
+        _seq = max(_seq, cp.seq)
     # Keep generated ids unique against restored ones instead of restarting at
     # cp1 and colliding with a checkpoint from the previous process.
     for cid in _checkpoints:
@@ -122,17 +124,6 @@ def setup(config) -> None:
 
 def _persisted() -> bool:
     return _config is not None and _persist
-
-
-def _save_checkpoints() -> None:
-    if not _persisted():
-        return
-    from agent.core import checkpoint_store as store
-    store.save_checkpoints(_config, [
-        {"id": c.id, "label": c.label, "seq": c.seq, "ts": c.ts, "files": c.files,
-         "auto": c.auto}
-        for c in list_checkpoints()
-    ])
 
 
 def current_seq() -> int:
@@ -197,10 +188,10 @@ def journal_record(path: str, before: str | None, after_sha: str | None = None,
         "after_sha": after_sha,
         "pinned": pinned,
     }
-    _journal.append(entry)
     if _persisted():
         from agent.core import checkpoint_store as store
-        store.append_entry(_config, entry, before)
+        _seq = entry["seq"] = store.append_entry(_config, entry, before)
+    _journal.append(entry)
     _maybe_auto_checkpoint()
 
 
@@ -233,9 +224,8 @@ def _maybe_auto_checkpoint() -> None:
 
 
 def create_checkpoint(label: str = "", auto: bool = False) -> Checkpoint:
-    global _ckpt_counter
-    _ckpt_counter += 1
-    cid = f"cp{_ckpt_counter}"
+    global _ckpt_counter, _seq
+    cid = f"cp{_ckpt_counter + 1}"
     cp = Checkpoint(
         id=cid,
         label=label.strip() or cid,
@@ -243,8 +233,13 @@ def create_checkpoint(label: str = "", auto: bool = False) -> Checkpoint:
         files=len({e["path"] for e in _journal}),
         auto=auto,
     )
-    _checkpoints[cid] = cp
-    _save_checkpoints()
+    if _persisted():
+        from agent.core import checkpoint_store as store
+        got = store.add_checkpoint(_config, asdict(cp))
+        cp.id, cp.label, cp.seq = got["id"], got["label"], got["seq"]
+        _seq = cp.seq
+    _ckpt_counter = int(cp.id[2:])
+    _checkpoints[cp.id] = cp
     return cp
 
 
@@ -357,12 +352,13 @@ def rollback_to(checkpoint_id: str) -> dict:
     _edits_since_auto = 0        # the edits that were counting toward one are gone
     gone = [e for e in after if e["path"] not in failed]
     _journal[:] = [e for e in _journal if e["seq"] <= cp.seq or e["path"] in failed]
-    for cid in [c.id for c in _checkpoints.values() if c.seq > cp.seq]:
-        _checkpoints.pop(cid, None)
+    later = [c.id for c in _checkpoints.values() if c.seq > cp.seq]
+    for cid in later:
+        del _checkpoints[cid]
     if _persisted():
         from agent.core import checkpoint_store as store
         store.drop_entries(_config, gone)
-        _save_checkpoints()
+        store.drop_checkpoints(_config, later)
 
     # De-dup while preserving the fact a file may appear in both lists across
     # multiple edits; report distinct paths.
