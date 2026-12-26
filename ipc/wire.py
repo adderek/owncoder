@@ -31,7 +31,15 @@ CLOSE = object()
 
 def encode_event(event: Any) -> str:
     """Serialize an event to a single JSON line. Event must define to_wire()."""
-    return json.dumps(event.to_wire(), ensure_ascii=False)
+    wire = event.to_wire()
+    frame = json.dumps(wire, ensure_ascii=False)
+    try:
+        frame.encode("utf-8")
+    except UnicodeEncodeError:
+        # Half of a surrogate pair: a model server may split an emoji between
+        # two tokens. As \\uXXXX it can be sent; raw, it would end the connection.
+        frame = json.dumps(wire)
+    return frame
 
 
 def encode_close() -> str:

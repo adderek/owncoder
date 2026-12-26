@@ -45,11 +45,16 @@ async def run(
     stop_event: asyncio.Event | None = None,
     excluded_tools: set[str] | None = None,
     partial_sink: list | None = None,
+    stream_tokens: bool = True,
 ) -> None:
     """Run one agent turn; emit result events via `send` (sync callable).
 
     `send` must be non-blocking (e.g. LocalTransport.send_nowait).
-    Sends TurnDoneEvent on success or ErrorEvent on failure.
+    Sends TurnDoneEvent on success or ErrorEvent on failure. A cancelled turn
+    sends neither: the end of the task is the signal.
+
+    stream_tokens: run_turn asks for a streamed reply when it has an on_token,
+    so without a listener it must not get one.
     """
     from agent.core.turn import run_turn
 
@@ -101,7 +106,7 @@ async def run(
             messages=messages,
             config=config,
             client=client,
-            on_token=_on_token,
+            on_token=_on_token if stream_tokens else None,
             on_tool_call=_on_tool_call,
             on_tool_result=_on_tool_result,
             on_tool_record=_on_tool_record,

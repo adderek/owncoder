@@ -17,6 +17,19 @@ class LocalTransport(AgentTransport):
         self._queue.put_nowait(event)
 
     async def close(self) -> None:
+        self.end()
+
+    def drain(self) -> list[Any]:
+        """Events nobody has received yet."""
+        out = []
+        while not self._queue.empty():
+            item = self._queue.get_nowait()
+            if item is not _SENTINEL:
+                out.append(item)
+        return out
+
+    def end(self) -> None:
+        """close() for sync callers."""
         self._queue.put_nowait(_SENTINEL)
 
     async def receive(self) -> AsyncIterator[Any]:

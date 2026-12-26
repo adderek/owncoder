@@ -425,7 +425,7 @@ def test_ipc_signatures_stay_in_sync_with_run_turn():
         f"missing={sorted(rt - ipc)} extra={sorted(ipc - rt)}"
     )
 
-    # worker.run takes the same data params plus `send`; it builds the on_* callbacks
+    # worker.run takes the same data params plus `send` and `stream_tokens`; it builds the on_* callbacks
     # itself, so only its non-callback params must exist on run_turn.
-    worker_data = {p for p in public(worker_run) if not p.startswith("on_")} - {"send"}
+    worker_data = {p for p in public(worker_run) if not p.startswith("on_")} - {"send", "stream_tokens"}
     assert worker_data <= rt, f"agent_worker.run has params unknown to run_turn: {sorted(worker_data - rt)}"

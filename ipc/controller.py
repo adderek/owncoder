@@ -80,8 +80,12 @@ async def run_turn_ipc(
             stop_event=stop_event,
             excluded_tools=excluded_tools,
             partial_sink=partial_sink,
+            stream_tokens=on_token is not None,
         )
     )
+    # A turn cancelled from inside (not by us) sends no last event; without this
+    # the loop below would wait for one forever.
+    worker_task.add_done_callback(lambda _t: transport.end())
 
     def _safe_call(cb, *args):
         if cb is None:
@@ -91,31 +95,36 @@ async def run_turn_ipc(
         except Exception:
             logger.exception("ipc controller: callback %r failed", cb)
 
+    def _dispatch(event) -> None:
+        """Events that are one callback; the others are handled in the loop."""
+        if isinstance(event, TokenEvent):
+            _safe_call(on_token, event.token)
+        elif isinstance(event, ReasoningEvent):
+            _safe_call(on_reasoning, event.token)
+        elif isinstance(event, ToolCallEvent):
+            _safe_call(on_tool_call, event.name, event.args)
+        elif isinstance(event, ToolResultEvent):
+            _safe_call(on_tool_result, event.name, event.ok)
+        elif isinstance(event, ToolRecordEvent):
+            _safe_call(on_tool_record, event.record)
+        elif isinstance(event, PhaseEvent):
+            _safe_call(on_phase, event.label, event.detail)
+        elif isinstance(event, InjectedMessageEvent):
+            _safe_call(on_injected_message, event.kind, event.text)
+        elif isinstance(event, UsageEvent):
+            _safe_call(on_usage, event.data)
+        elif isinstance(event, ProgressEvent):
+            _safe_call(on_progress, event.current, event.total)
+        elif isinstance(event, ContextSizeEvent):
+            _safe_call(on_context_size, event.tokens)
+        elif isinstance(event, TruncationEvent):
+            _safe_call(on_truncation)
+        else:
+            logger.warning("ipc controller: unknown event type %r", type(event))
+
     try:
         async for event in transport.receive():
-            if isinstance(event, TokenEvent):
-                _safe_call(on_token, event.token)
-            elif isinstance(event, ReasoningEvent):
-                _safe_call(on_reasoning, event.token)
-            elif isinstance(event, ToolCallEvent):
-                _safe_call(on_tool_call, event.name, event.args)
-            elif isinstance(event, ToolResultEvent):
-                _safe_call(on_tool_result, event.name, event.ok)
-            elif isinstance(event, ToolRecordEvent):
-                _safe_call(on_tool_record, event.record)
-            elif isinstance(event, PhaseEvent):
-                _safe_call(on_phase, event.label, event.detail)
-            elif isinstance(event, InjectedMessageEvent):
-                _safe_call(on_injected_message, event.kind, event.text)
-            elif isinstance(event, UsageEvent):
-                _safe_call(on_usage, event.data)
-            elif isinstance(event, ProgressEvent):
-                _safe_call(on_progress, event.current, event.total)
-            elif isinstance(event, ContextSizeEvent):
-                _safe_call(on_context_size, event.tokens)
-            elif isinstance(event, TruncationEvent):
-                _safe_call(on_truncation)
-            elif isinstance(event, LoopDetectedEvent):
+            if isinstance(event, LoopDetectedEvent):
                 decision = False
                 if on_loop_detected is not None:
                     try:
@@ -127,13 +136,11 @@ async def run_turn_ipc(
                         logger.exception("ipc controller: on_loop_detected failed")
                 await event.resolve(decision)
             elif isinstance(event, TurnDoneEvent):
-                await transport.close()
                 return event.response, event.messages
             elif isinstance(event, ErrorEvent):
-                await transport.close()
                 raise event.exception
             else:
-                logger.warning("ipc controller: unknown event type %r", type(event))
+                _dispatch(event)
     finally:
         if not worker_task.done():
             worker_task.cancel()
@@ -141,6 +148,14 @@ async def run_turn_ipc(
                 await worker_task
             except (asyncio.CancelledError, Exception):
                 pass
+        # What a stopped turn still reported on its way out (token usage, the
+        # result of a tool that had finished).
+        for event in transport.drain():
+            if not isinstance(event, (LoopDetectedEvent, TurnDoneEvent, ErrorEvent)):
+                _dispatch(event)
 
-    # Should be unreachable (transport closes after TurnDoneEvent/ErrorEvent).
+    if worker_task.cancelled():
+        raise asyncio.CancelledError
+    if worker_task.exception() is not None:
+        raise worker_task.exception()
     raise RuntimeError("ipc controller: event stream ended without TurnDoneEvent")

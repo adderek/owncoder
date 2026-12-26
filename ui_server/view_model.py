@@ -153,11 +153,11 @@ class ViewModel:
 
     def _apply_usage(self, data: dict) -> None:
         for key in ("input_tokens", "input", "prompt_tokens"):
-            if key in data:
+            if data.get(key) is not None:
                 self.status.input_tokens = int(data[key])
                 break
         for key in ("output_tokens", "output", "completion_tokens"):
-            if key in data:
+            if data.get(key) is not None:
                 self.status.output_tokens = int(data[key])
                 break
 

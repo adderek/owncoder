@@ -27,6 +27,8 @@ from agent.ipc.messages import (
     ContextSizeEvent,
     SignalEvent,
     TurnEndEvent,
+    ErrorEvent,
+    RemoteError,
     ChangesetEvent,
 )
 from agent.ipc.wire import encode_event
@@ -170,27 +172,36 @@ class RemoteBridge:
             if on_signal:
                 on_signal(signal, clean_response)
 
-        response = await self._inner.chat(
-            text,
-            session_id,
-            on_token=pub_token,
-            on_tool_call=pub_tool_call,
-            on_tool_result=pub_tool_result,
-            # Local-only: the full result text is not worth pushing over the
-            # relay, and remote clients render from their own side-log.
-            on_tool_record=on_tool_record,
-            on_usage=pub_usage,
-            on_progress=pub_progress,
-            on_loop_detected=on_loop_detected,  # bidirectional — stays local
-            on_phase=pub_phase,
-            on_injected_message=pub_injected_message,
-            on_reasoning=pub_reasoning,
-            on_context_size=pub_context_size,
-            on_user_message=on_user_message,
-            on_signal=pub_signal,
-            on_changeset=pub_changeset,
-            source=source,
-        )
+        try:
+            response = await self._inner.chat(
+                text,
+                session_id,
+                on_token=pub_token,
+                on_tool_call=pub_tool_call,
+                on_tool_result=pub_tool_result,
+                # Local-only: the full result text is not worth pushing over the
+                # relay, and remote clients render from their own side-log.
+                on_tool_record=on_tool_record,
+                on_usage=pub_usage,
+                on_progress=pub_progress,
+                on_loop_detected=on_loop_detected,  # bidirectional — stays local
+                on_phase=pub_phase,
+                on_injected_message=pub_injected_message,
+                on_reasoning=pub_reasoning,
+                on_context_size=pub_context_size,
+                on_user_message=on_user_message,
+                on_signal=pub_signal,
+                on_changeset=pub_changeset,
+                source=source,
+            )
+        except Exception as exc:
+            # Class and message only: a traceback shows local paths and code.
+            self._emit(ErrorEvent(RemoteError(str(exc), error_class=type(exc).__name__)))
+            raise
+        except BaseException:
+            # Stopped: the turn is over for the remote client as well.
+            self._emit(TurnEndEvent(""))
+            raise
         self._emit(TurnEndEvent(response))
         return response
 

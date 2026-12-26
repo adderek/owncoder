@@ -144,7 +144,7 @@ class UsageEvent:
 
     @classmethod
     def from_wire(cls, obj: dict) -> "UsageEvent":
-        return cls(data=obj.get("data", {}))
+        return cls(data=dict(obj.get("data") or {}))
 
 
 @dataclass
@@ -253,6 +253,10 @@ class ErrorEvent:
 
     def to_wire(self) -> dict:
         exc = self.exception
+        if isinstance(exc, RemoteError):    # already a wire form: pass it on
+            return {"v": EVENT_PROTOCOL_VERSION, "type": self.WIRE_TYPE,
+                    "error": {"class": exc.error_class, "message": str(exc),
+                              "traceback": exc.traceback_text}}
         tb = "".join(_traceback.format_exception(type(exc), exc, exc.__traceback__))
         return {
             "v": EVENT_PROTOCOL_VERSION,
