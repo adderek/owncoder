@@ -61,6 +61,17 @@ def tree(tmp_path):
     return bus, dev_root
 
 
+@pytest.fixture
+def keyboard(tree):
+    """The same device, as the kernel shows one with an input function."""
+    bus, dev_root = tree
+    dev = (bus / "1-8").resolve()
+    _node(dev / "1-8:1.0" / "input" / "input5" / "event3", "input", "input/event3",
+          dev.parents[2] / "class")
+    _w(dev_root / "input" / "event3")
+    return tree
+
+
 def _cfg(**dev) -> Config:
     c = Config()
     c.usb.enabled = True
@@ -95,6 +106,30 @@ def test_shared_nodes_match_by_id_and_serial(tree):
     off.usb.enabled = False
     assert usb.shared_nodes(off, devs) == []
     assert usb.shared_nodes(_cfg(enabled=False), devs) == []
+
+
+def test_input_nodes_need_the_key(keyboard, monkeypatch):
+    devs = _scan(keyboard)
+    names = lambda c: sorted(os.path.basename(p) for p in usb.shared_nodes(c, devs))  # noqa: E731
+    assert names(_cfg()) == ["054", "hidraw7"]
+    assert names(_cfg(input="false")) == ["054", "hidraw7"]      # a string is not consent
+    assert names(_cfg(input=True)) == ["054", "event3", "hidraw7"]
+    monkeypatch.setattr(usb, "scan", lambda: devs)
+    assert "event3" not in usb.hint(_cfg()) and "event3" in usb.hint(_cfg(input=True))
+    node = {n["subsystem"]: n for n in usb.info(_cfg())["devices"][0]["nodes"]}
+    assert node["input"]["needs_input"] and not node["hidraw"]["needs_input"]
+
+
+def test_snippet_leaves_input_to_the_user(keyboard):
+    dev = _scan(keyboard)[0]
+    sn = usb.snippet(dev, "k", "", Config())
+    assert "# input: true" in sn["yaml"] and 'SUBSYSTEM=="input"' not in sn["udev"]
+    c = Config()
+    loader._merge(c, yaml.safe_load(sn["yaml"]))
+    loader._coerce_usb_devices(c)
+    assert c.usb.devices[0].input is False
+    sn = usb.snippet(dev, "k", "", _cfg(input=True))
+    assert yaml.safe_load(sn["yaml"])[0]["input"] is True and 'SUBSYSTEM=="input"' in sn["udev"]
 
 
 def test_snippet_round_trips_through_the_loader(tree):

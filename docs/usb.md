@@ -6,9 +6,16 @@ For a UART console prefer `[serial]` (`docs/serial.md`) — it keeps the port
 open between turns and has expect/arm.
 
 **What you are granting:** sandboxed commands may open every `/dev` node the
-device exposes (hidraw, tty, input, video, `/dev/bus/usb/BBB/DDD` = full
-libusb control incl. reset). Sharing a keyboard shares its keystrokes. Block
-nodes (USB storage) are never bound — raw disks stay denied.
+device exposes (hidraw, tty, video, `/dev/bus/usb/BBB/DDD` = full libusb
+control incl. reset). Two kinds are held back:
+
+- `/dev/input/*` (evdev, mouse, joystick: every key and click) — bound only
+  with `input: true` on the device.
+- Block nodes (USB storage) — never. Raw disks stay denied.
+
+Do not share a keyboard you type on, with or without `input: true`: its hidraw,
+hiddev and libusb nodes carry the same keystrokes, and those are bound. They
+cannot be held back in general, a HID gadget is used through exactly them.
 
 ## How it works
 
@@ -30,7 +37,8 @@ Left drawer → **usb — devices** → `share…` on the device. The panel show
 
 1. the YAML to paste into `~/.config/agent/agent.<host>.yaml` (devices are
    per machine),
-2. a udev rule (`/etc/udev/rules.d/70-agent-<name>.rules`, `MODE 0660`, your
+2. a udev rule (without `input` unless the device has `input: true`;
+   `/etc/udev/rules.d/70-agent-<name>.rules`, `MODE 0660`, your
    group, `uaccess`) + the `udevadm` reload command,
 3. **reload [usb] from config** — re-reads `[usb]` only, no restart.
 
@@ -46,5 +54,6 @@ usb:
       id: "303a:4001"
       serial: "44095c21641c"     # optional: this unit only
       description: "ESP32-S3 radial knob, HID input reports on hidraw"
+      # input: true              # also its /dev/input nodes; off by default
       # enabled: false           # keep the entry, stop sharing
 ```

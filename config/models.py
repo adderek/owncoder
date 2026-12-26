@@ -1334,6 +1334,9 @@ class UsbDeviceConfig:
     serial: str = ""               # iSerial; empty = any unit with that id
     description: str = ""          # shown to the model (what it is, how to talk to it)
     enabled: bool = True
+    # Also bind its /dev/input nodes (evdev, mouse, joystick): the kernel's
+    # event stream, for a keyboard every key the user types.
+    input: bool = False
 
 
 @dataclass

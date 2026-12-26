@@ -3186,9 +3186,10 @@ async function loadUsb() {
 function usbBox(dev) {
   const box = document.querySelector('#usbbody [data-box="' + CSS.escape(dev.sysname) + '"]');
   if (!box) return;
-  const nodes = dev.nodes.map(n => '<div class="usbnode' + (n.shareable ? '' : ' off') + '">' +
-    (!n.shareable ? '⛔ ' : (n.readable && n.writable ? '✓ ' : '✗ ')) + esc(n.path) +
+  const nodes = dev.nodes.map(n => '<div class="usbnode' + (n.shareable && !n.needs_input ? '' : ' off') + '">' +
+    (!n.shareable || n.needs_input ? '⛔ ' : (n.readable && n.writable ? '✓ ' : '✗ ')) + esc(n.path) +
     ' <span class="dim">' + esc(n.subsystem) + (!n.shareable ? ' — never shared (raw disk)' :
+      n.needs_input ? ' — keys and clicks: shared only with input: true' :
       (n.readable && n.writable ? '' : ' — no rw access for you')) + '</span></div>').join('');
   box.innerHTML =
     '<div class="usbform"><label>name <input data-f="name" value="' + esc(dev.shared_as || '') + '" placeholder="auto"></label>' +

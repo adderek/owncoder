@@ -4,8 +4,9 @@ The user declares a device by ``vvvv:pppp`` id (as ``lsusb`` prints it) and,
 optionally, its serial. Bus/device numbers change on every replug, so nothing
 here keys on them: before each sandboxed command the matching devices are
 looked up in sysfs and every ``/dev`` node they expose right now (hidraw, tty,
-input, video, the ``/dev/bus/usb`` node for libusb) is ``--dev-bind``-ed into
-the jail. Block nodes (USB storage) are never shared — raw disks stay denied.
+video, the ``/dev/bus/usb`` node for libusb) is ``--dev-bind``-ed into the
+jail. ``/dev/input`` nodes only when the device says ``input: true``; block
+nodes (USB storage) never — raw disks stay denied.
 
 User config layer only (loader._clamp_project_usb): which hardware the agent
 touches is the user's call, not a repo's. Unix permissions still apply; the
@@ -28,6 +29,8 @@ SYS_USB = Path("/sys/bus/usb/devices")
 DEV = Path("/dev")
 # Kernel subsystems whose nodes are never bound: a USB stick is a raw disk.
 _NEVER = {"block", "bsg", "scsi_generic"}
+# Bound only with `input: true` on the device: what the user types and clicks.
+_INPUT = "input"
 _ID_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}$")
 _NAME_RE = re.compile(r"[^a-z0-9_-]+")
 
@@ -125,17 +128,23 @@ def matches(want, dev: dict) -> bool:
     return not want.serial or want.serial == dev["serial"]
 
 
+def _bound(dev: dict, want: list) -> list[str]:
+    """Nodes of *dev* that the [usb] entries matching it share now."""
+    mine = [w for w in want if matches(w, dev)]
+    if not mine:
+        return []
+    with_input = any(w.input is True for w in mine)
+    return [n["path"] for n in dev["nodes"] if n["shareable"] and n["exists"]
+            and (with_input or n["subsystem"] != _INPUT)]
+
+
 def shared_nodes(config=None, devices: list[dict] | None = None) -> list[str]:
     """Paths to --dev-bind into the sandbox now. Empty when [usb] is off."""
     want = active_devices(config)
     if not want:
         return []
     devices = scan() if devices is None else devices
-    paths: list[str] = []
-    for d in devices:
-        if any(matches(w, d) for w in want):
-            paths += [n["path"] for n in d["nodes"] if n["shareable"] and n["exists"]]
-    return sorted(set(paths))
+    return sorted({p for d in devices for p in _bound(d, want)})
 
 
 def hint(config=None) -> str:
@@ -147,7 +156,7 @@ def hint(config=None) -> str:
     parts = []
     for w in want:
         found = [d for d in devices if matches(w, d)]
-        nodes = [n["path"] for d in found for n in d["nodes"] if n["shareable"] and n["exists"]]
+        nodes = [p for d in found for p in _bound(d, want)]
         where = ", ".join(nodes) if nodes else "not connected"
         parts.append(f"{w.name} ({w.id}{': ' + w.description if w.description else ''}) → {where}")
     return ("USB devices shared into run_argv sandbox (open the /dev path directly; "
@@ -191,6 +200,11 @@ def snippet(dev: dict, name: str = "", description: str = "", config=None,
     if serial and dev.get("serial"):
         item.append(f"    serial: {_yq(dev['serial'])}")
     item.append(f"    description: {_yq(description or (dev.get('manufacturer', '') + ' ' + dev.get('product', '')).strip())}")
+    has_input = any(n["subsystem"] == _INPUT for n in dev.get("nodes", []))
+    with_input = any(w.input is True and matches(w, dev) for w in active_devices(config))
+    if has_input:
+        item.append("    input: true" if with_input else
+                    "    # input: true    # also its /dev/input nodes: every key and click")
     ucfg = getattr(config, "usb", None)
     has_section = bool(ucfg is not None and (ucfg.enabled or ucfg.devices))
     if has_section:
@@ -207,6 +221,8 @@ def snippet(dev: dict, name: str = "", description: str = "", config=None,
     subs = sorted({n["subsystem"] for n in dev.get("nodes", []) if n["shareable"]} | {"usb"})
     rules = [f"# {name}: {dev.get('manufacturer', '')} {dev.get('product', '')} ({dev['id']}) — owncoder [usb]"]
     for s in subs:
+        if s == _INPUT and not with_input:
+            continue
         rules.append(f'SUBSYSTEM=="{s}", {match}, MODE="0660", GROUP="{group}", TAG+="uaccess"')
     udev_file = f"/etc/udev/rules.d/70-agent-{name}.rules"
     # Plain trigger: an attr match selects the USB device, not its hidraw/tty
@@ -226,8 +242,12 @@ def info(config=None) -> dict:
     for d in devices:
         hit = next((w for w in want if matches(w, d)), None)
         d["shared_as"] = hit.name if hit else ""
-        d["blocked"] = [n["path"] for n in d["nodes"] if n["exists"] and not (n["readable"] and n["writable"])
-                        and n["shareable"]]
+        bound = _bound(d, want)
+        d["blocked"] = [n["path"] for n in d["nodes"]
+                        if n["path"] in bound and not (n["readable"] and n["writable"])]
+        for n in d["nodes"]:
+            n["needs_input"] = (n["subsystem"] == _INPUT
+                                and not any(w.input is True and matches(w, d) for w in want))
     missing = [{"name": w.name, "id": w.id, "serial": w.serial} for w in want
                if not any(matches(w, d) for d in devices)]
     return {"enabled": bool(ucfg is not None and ucfg.enabled),
