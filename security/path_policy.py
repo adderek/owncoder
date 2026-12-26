@@ -144,6 +144,8 @@ _CONTROL_PLANE: tuple[Rule, ...] = (
          "record of what the agent ran", no_override=True),
     Rule("<agent_dir>/checkpoints/**", Access.READ,
          "record of the agent's own edits", no_override=True),
+    Rule("<agent_dir>/inflight/**", Access.READ,
+         "decides what a killed command's leftovers are", no_override=True),
     Rule("<agent_dir>/diagnostics/**", Access.READ,
          "crash and failure records: readable, not forgeable", no_override=True),
     Rule("<agent_dir>/web_search/**", Access.READ,

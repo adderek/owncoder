@@ -71,6 +71,13 @@ def _resolve_project(args) -> tuple[Path | None, "Config"]:
             print("Please run 'agent init' in the desired project directory.")
             sys.exit(1)
 
+    if project_root is not None:
+        # Before the config is read: a command cut off by a killed agent may
+        # have planted one.
+        from agent.security import inflight
+        for note in inflight.recover(project_root):
+            print(note, file=sys.stderr)
+
     if args.config:
         config = load_config(Path(args.config))
     else:

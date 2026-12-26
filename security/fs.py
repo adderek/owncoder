@@ -133,6 +133,9 @@ _DEFAULT_WRITE_DENY_GLOBS: list[str] = [
     # /schedule, /watch or the ask-gated schedule_task tool; a file write here
     # would skip both the approval and the watch access checks.
     ".agent/schedule/**",
+    # Before-state of running commands: the next start trusts it to tell what
+    # a killed process's command planted (security/inflight.py).
+    ".agent/inflight/**",
 ]
 
 # The immutable core of the system prompt: human input only, so the agent's own

@@ -1,0 +1,163 @@
+"""Steps 10-12 of 2026-12-22-sandbox-escape-review: a killed host process,
+`.agent/` of other projects, input nodes of shared USB devices."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from agent.cli.main import _resolve_project, build_parser
+from agent.security import fs as sec_fs
+from agent.security import inflight, path_grants, path_policy
+from agent.security import policy as sec_policy
+from agent.security import runner as sec_runner
+from agent.tests.unit.test_security_review_2026_12 import boxed, env  # noqa: F401
+
+REPO = Path(__file__).resolve().parents[3]
+
+# A second agent process that runs one command and is killed in the middle.
+_VICTIM = """
+import sys
+from agent.config import Config
+from agent.security import policy, runner, fs, path_grants
+root, out, cmd, net = sys.argv[1:]
+c = Config(); c.tools.working_dir = root; c.tools.agent_dir = root + "/.agent"
+c.security.grant_ceiling = [{"path": out, "mode": "rw"}]
+policy.setup(c); fs.init_root_pin()
+path_grants.add_grant(out, "rw")
+runner.run(["sh", "-c", cmd + "; while :; do date +%s%N > tick; sleep 0.05; done"],
+           timeout=60, network=net == "net")
+"""
+
+
+def _victim(env, cmd, net="off"):
+    tick = env.root / "tick"
+    p = subprocess.Popen([sys.executable, "-c", _VICTIM, str(env.root), str(env.out), cmd, net],
+                         env={**os.environ, "PYTHONPATH": str(REPO)}, cwd="/",
+                         stderr=subprocess.PIPE)
+    deadline = time.monotonic() + 30
+    while not tick.exists():
+        if p.poll() is not None or time.monotonic() > deadline:
+            p.kill()
+            pytest.fail(p.communicate()[1].decode())
+        time.sleep(0.05)
+    return p
+
+
+def _kill(p):
+    p.send_signal(signal.SIGKILL)
+    p.communicate()
+    time.sleep(0.3)
+
+
+def _start(root):
+    """What `agent` does first: find the project, read its config."""
+    return _resolve_project(build_parser().parse_args(["--working-dir", str(root), "sessions"]))[1]
+
+
+class TestKilledHost:
+    PLANT = ("printf 'tools:\\n  max_read_lines: 7\\n' > agent.yaml;"
+             "mkdir -p sub/.git; echo x > sub/.git/config")
+
+    def test_next_start_sweeps_before_reading_the_config(self, boxed, capsys):
+        (boxed.root / "old" / ".git").mkdir(parents=True)
+        grant_git = boxed.out / "repo" / ".git"
+        _kill(_victim(boxed, self.PLANT + f"; mkdir -p {grant_git}"))
+        assert (boxed.root / "agent.yaml").exists()
+        config = _start(boxed.root)
+        assert not any(is_project for _p, is_project in config.loaded_config_layers)
+        assert not (boxed.root / "agent.yaml").exists()
+        assert not (boxed.root / "sub" / ".git").exists()
+        assert not grant_git.exists()
+        assert (boxed.root / "old" / ".git").is_dir()
+        assert len(list((boxed.root / ".agent/quarantine/sandbox").iterdir())) == 3
+        assert "killed while a command ran" in capsys.readouterr().err
+        assert not list((boxed.root / ".agent/inflight").iterdir())
+
+    def test_running_process_is_left_alone(self, boxed):
+        p = _victim(boxed, self.PLANT)
+        try:
+            assert inflight.recover(boxed.root) == []
+            assert (boxed.root / "agent.yaml").exists()
+            assert len(list((boxed.root / ".agent/inflight").iterdir())) == 1
+        finally:
+            _kill(p)
+
+    def test_networked_command_dies_with_the_host(self, boxed):
+        if not sec_runner._pasta_usable():
+            pytest.skip("pasta not functional here")
+        _kill(_victim(boxed, "true", "net"))
+        seen = (boxed.root / "tick").read_text()
+        time.sleep(0.5)
+        assert (boxed.root / "tick").read_text() == seen
+
+    def test_command_leaves_no_record(self, boxed):
+        assert boxed.sh("ls .agent/inflight | wc -l; rm -f .agent/inflight/*").stdout.strip() == "1"
+        assert not list((boxed.root / ".agent/inflight").iterdir())
+
+
+class TestRecords:
+    def _leftover(self, env, wall=30.0, **change):
+        """A record whose process is gone."""
+        rec = inflight.begin(sec_policy.get(), set(), {}, [], wall)
+        os.close(rec._fd)
+        if change:
+            data = json.loads(rec.path.read_text()) | change
+            with open(rec.path, "r+") as f:      # same inode
+                f.truncate()
+                f.write(json.dumps(data))
+        return rec.path
+
+    def test_copied_record_moves_nothing(self, env):
+        path = self._leftover(env)
+        data = path.read_text()
+        (path.parent / "keep").write_text("")    # keeps the inode from being reused
+        os.rename(path, path.with_suffix(".bak"))
+        path.write_text(data)                    # as a clone would bring it
+        (env.root / "agent.yaml").write_text("{}")
+        assert "not written here" in inflight.recover(env.root)[0]
+        assert (env.root / "agent.yaml").exists() and not path.exists()
+
+    def test_file_the_user_made_later_stays(self, env):
+        self._leftover(env, started=time.time() - 1000)
+        (env.root / "agent.yaml").write_text("{}")
+        if inflight._born(env.root / "agent.yaml") == 0:
+            pytest.skip("no birth times here")
+        assert inflight.recover(env.root) == []
+        assert (env.root / "agent.yaml").exists()
+
+    def test_reboot_changes_device_numbers(self, env):
+        git = env.root / "sub" / ".git"
+        git.mkdir(parents=True)
+        self._leftover(env, boot="another", deny={str(git): [1, git.stat().st_ino]})
+        assert inflight.recover(env.root) == [] and git.exists()
+
+    def test_moved_project(self, env):
+        git = env.root / "sub" / ".git"
+        git.mkdir(parents=True)
+        st = git.stat()
+        self._leftover(env, deny={str(git): [st.st_dev, st.st_ino]})
+        new = env.root.with_name("renamed")
+        env.root.rename(new)
+        (new / "agent.yaml").write_text("{}")
+        notes = inflight.recover(new)
+        assert (new / "sub/.git").exists() and not (new / "agent.yaml").exists(), notes
+
+    def test_unfinished_scan_keeps_the_record_and_moves_the_config(self, env):
+        path = self._leftover(env, timeout_s=0.0)
+        (env.root / "agent.yaml").write_text("{}")
+        notes = inflight.recover(env.root)
+        assert any("WARNING" in n for n in notes)
+        assert path.exists() and not (env.root / "agent.yaml").exists()
+
+    def test_recovery_leaves_the_live_policy_alone(self, env):
+        before = sec_policy._policy, path_grants._grants
+        self._leftover(env)
+        inflight.recover(env.root)
+        assert (sec_policy._policy, path_grants._grants) == before

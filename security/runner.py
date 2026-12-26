@@ -14,6 +14,7 @@ can't install a backend.
 """
 from __future__ import annotations
 
+import ctypes
 import errno
 import fnmatch
 import logging
@@ -27,7 +28,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import audit, mask_scan, policy, seccomp_filter
+from . import audit, inflight, mask_scan, policy, seccomp_filter
 
 logger = logging.getLogger(__name__)
 
@@ -335,6 +336,10 @@ def _warn_degraded(tried: list[str]) -> None:
     )
 
 
+_LIBC = ctypes.CDLL(None)       # before any fork: preexec_fn must not import
+_PR_SET_PDEATHSIG = 1
+
+
 def _rlimit_preexec(sandbox_backend: str = "none", cpu_seconds: int | None = None) -> None:
     cfg = policy.get().cfg
     # Wall-clock is enforced by the parent (SIGKILL after timeout).
@@ -374,6 +379,10 @@ def _rlimit_preexec(sandbox_backend: str = "none", cpu_seconds: int | None = Non
         resource.setrlimit(resource.RLIMIT_NOFILE, (cfg.nofile, cfg.nofile))
     except (ValueError, OSError):
         pass
+    # Die with the host process. bwrap does (--die-with-parent), but its parent
+    # is pasta for a networked command, and pasta outlived a killed host with
+    # the whole sandbox still running under it.
+    _LIBC.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
     # Detach from the parent's controlling terminal so stray input doesn't
     # reach the child and Ctrl-C at the TUI can't be hijacked.
     try:
@@ -407,17 +416,20 @@ def _guarded_root_names(root: Path) -> set[str]:
     return {n for n in _protected_paths() if os.path.lexists(root / n)}
 
 
-def _sweep_created(root: Path, before: set[str]) -> list[str]:
+def _sweep_created(root: Path, before: set[str], ours=None) -> list[str]:
     """Quarantine protected root names a command created; return notes.
+
+    *ours*: set by inflight.recover, which sweeps for a process that died in the
+    middle of a command — a predicate for paths that command can have made.
 
     Moved, not deleted, to `<agent_dir>/quarantine/sandbox/` — the sandbox
     cannot write there (the agent dir is read-only inside it), and a user who
-    really meant it can move the file back. Residual gap: a host process that
-    dies mid-command never sweeps.
+    really meant it can move the file back.
     """
     notes: list[str] = []
     created = [n for n in _protected_paths()
-               if n not in before and os.path.lexists(root / n)]
+               if n not in before and os.path.lexists(root / n)
+               and (ours is None or ours(root / n))]
     if not created:
         return notes
     qdir = policy.get().agent_dir / "quarantine" / "sandbox"
@@ -433,8 +445,9 @@ def _sweep_created(root: Path, before: set[str]) -> list[str]:
         except OSError as e:
             notes.append(f"[sandbox] WARNING: command created protected path {n!r} "
                          f"and it could not be quarantined: {e}")
-        logger.warning("sandbox: command created protected %s — %s", src, notes[-1])
-        audit.record("run.protected_created", path=str(src), note=notes[-1])
+        if ours is None:        # recover() reports the notes itself
+            logger.warning("sandbox: command created protected %s — %s", src, notes[-1])
+            audit.record("run.protected_created", path=str(src), note=notes[-1])
     return notes
 
 
@@ -450,7 +463,7 @@ def _deny_snapshot(paths: list[Path]) -> dict[Path, tuple[int, int]]:
     return out
 
 
-def _sweep_replaced(root: Path, before: dict[Path, tuple[int, int]]) -> list[str]:
+def _sweep_replaced(root: Path, before: dict[Path, tuple[int, int]], ours=None) -> list[str]:
     """Quarantine write-deny paths a command created or replaced anywhere in
     the tree; return notes.
 
@@ -464,6 +477,8 @@ def _sweep_replaced(root: Path, before: dict[Path, tuple[int, int]]) -> list[str
     try:
         after = _deny_snapshot(_write_deny_paths(root) + _grant_overlays(root)[0])
     except Exception as e:     # incomplete scan, unreadable tree
+        if ours is not None:
+            raise               # recover() keeps the record for another try
         logger.warning("sandbox: post-command write-deny sweep failed: %s", e)
         return [f"[sandbox] WARNING: post-command sweep of protected paths failed: {e}"]
     # The agent dir is written by the host itself while the command runs
@@ -471,7 +486,8 @@ def _sweep_replaced(root: Path, before: dict[Path, tuple[int, int]]) -> list[str
     # it cannot be renamed away from its bind. Its contents are not swept.
     agent_dir = policy.get().agent_dir
     suspect = sorted(p for p, ident in after.items()
-                     if before.get(p) != ident and not _under_root(p, agent_dir))
+                     if before.get(p) != ident and not _under_root(p, agent_dir)
+                     and (ours is None or ours(p)))
     # A nested hit under a quarantined directory moves with it.
     suspect = [p for p in suspect if not any(q in p.parents for q in suspect)]
     notes: list[str] = []
@@ -495,8 +511,9 @@ def _sweep_replaced(root: Path, before: dict[Path, tuple[int, int]]) -> list[str
         except OSError as e:
             notes.append(f"[sandbox] WARNING: command created or replaced protected "
                          f"path {rel!r} and it could not be quarantined: {e}")
-        logger.warning("sandbox: %s", notes[-1])
-        audit.record("run.protected_replaced", path=str(src), note=notes[-1])
+        if ours is None:
+            logger.warning("sandbox: %s", notes[-1])
+            audit.record("run.protected_replaced", path=str(src), note=notes[-1])
     return notes
 
 
@@ -1362,6 +1379,8 @@ def run(
     timed_out = False
     pass_fds = (seccomp_fd,) if seccomp_fd is not None else ()
     guarded_before = _guarded_root_names(pol.root)
+    record = inflight.begin(pol, guarded_before, deny_before,
+                            _external_grants(pol.root), wall)
     swept: list[str] = []
     try:
         proc = subprocess.Popen(
@@ -1417,6 +1436,8 @@ def run(
                 pass
         swept = _sweep_created(pol.root, guarded_before)
         swept += _sweep_replaced(pol.root, deny_before)
+        if record is not None:
+            record.clear()
     duration_ms = int((time.monotonic() - start) * 1000)
     stdout = (out_b or b"").decode("utf-8", errors="replace")
     stderr = (err_b or b"").decode("utf-8", errors="replace")

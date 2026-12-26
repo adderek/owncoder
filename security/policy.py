@@ -326,13 +326,13 @@ def _session_record_globs(root: Path, agent_dir: Path) -> list[str]:
 
 
 def _schedule_globs(root: Path, agent_dir: Path) -> list[str]:
-    """Write-deny glob for the scheduler's job store under a relocated
-    agent_dir. fs.py covers the default `.agent/schedule/**`."""
+    """Write-deny globs for the scheduler's job store and the records of running
+    commands under a relocated agent_dir. fs.py covers the default `.agent/`."""
     try:
         rel = agent_dir.resolve().relative_to(root.resolve())
     except (OSError, ValueError):
         return []
-    return [f"{rel.as_posix()}/schedule/**"]
+    return [f"{rel.as_posix()}/schedule/**", f"{rel.as_posix()}/inflight/**"]
 
 
 def _integrity_globs(root: Path, agent_dir: Path) -> list[str]:
