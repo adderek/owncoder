@@ -69,8 +69,15 @@ def region(work):
     return work
 
 
-def test_region_is_off_by_default(work):
-    assert Config().tools.edit_view == "whole"
+def test_region_is_the_default(work):
+    assert Config().tools.edit_view == "region"
+    (work / "s.py").write_text(BODY)
+    assert "unchanged" in edit_file(path="s.py", anchor="line 50\n", replacement="NEW\n")["current"]["s.py"]
+
+
+def test_whole_can_be_asked_for(work):
+    from agent.tools.files import paths
+    paths._config.tools.edit_view = "whole"
     (work / "s.py").write_text(BODY)
     cur = edit_file(path="s.py", anchor="line 50\n", replacement="NEW\n")["current"]["s.py"]
     assert len(cur.splitlines()) == 100 and "unchanged" not in cur
@@ -127,8 +134,8 @@ def test_env_switch(monkeypatch, tmp_path):
     from agent.config import load_config
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("AGENT_TOOLS_EDIT_VIEW", "region")
-    assert load_config().tools.edit_view == "region"
+    monkeypatch.setenv("AGENT_TOOLS_EDIT_VIEW", "whole")
+    assert load_config().tools.edit_view == "whole"
 
 
 @pytest.fixture
@@ -140,6 +147,7 @@ def two_models(work, monkeypatch):
     monkeypatch.delenv("AGENT_TOOLS_EDIT_VIEW", raising=False)
     monkeypatch.setattr("agent.core.llm_client.make_llm_client", lambda *a, **k: object())
     cfg = paths._config
+    cfg.tools.edit_view = "whole"
     cfg.model_entries = {"a": ModelEntry(base_url="http://x/v1", model="m-a"),
                          "b": ModelEntry(base_url="http://x/v1", model="m-b", edit_view="region")}
     cfg.llm.base_url, cfg.llm.model = "http://x/v1", "m-a"

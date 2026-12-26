@@ -326,10 +326,10 @@ read_full_headroom_fraction = 0.25
 read_full_hard_max_chars    = 100000
 # Ranged reads (start_line/end_line) are capped by characters too.
 read_range_max_chars        = 16000
-# edit_file result for such small files: "whole" file or "region" (changed lines
-# with context; fewer tokens). Bigger files always get the region.
-edit_view                   = "whole"
-# A model entry can override it: [models.NAME] edit_view = "region". $AGENT_TOOLS_EDIT_VIEW wins over both.
+# edit_file result for such small files: "region" (changed lines with context;
+# fewer tokens) or the "whole" file. Bigger files always get the region.
+edit_view                   = "region"
+# A model entry can override it: [models.NAME] edit_view = "whole". $AGENT_TOOLS_EDIT_VIEW wins over both.
 
 # ── UI ────────────────────────────────────────────────────────────────────────
 
