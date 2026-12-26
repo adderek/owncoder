@@ -24,6 +24,7 @@ def project(tmp_path):
 
 
 _UNSET = object()
+_REAL_REASON = tool_ledger._reason
 
 
 def _schema(name, description="does a thing", properties=None, required=_UNSET):
@@ -110,7 +111,8 @@ class TestReason:
     @pytest.fixture(autouse=True)
     def _real_reason(self, monkeypatch):
         """This class is about the reason itself, so the stub is off here."""
-        monkeypatch.undo()
+        # Not monkeypatch.undo(): that would drop the shared guards too.
+        monkeypatch.setattr(tool_ledger, "_reason", _REAL_REASON)
 
     def test_the_reason_is_the_commit_that_touched_the_implementing_file(self, tmp_path,
                                                                          monkeypatch):
