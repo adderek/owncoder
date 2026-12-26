@@ -726,3 +726,19 @@ def test_parallel_edit_through_different_tools(work):
             (edit_file, {"path": "f.txt", "anchor": "one = 0", "replacement": "one = 1"}),
             (replace_text, {"path": "f.txt", "search_block": "two = 0", "replace_block": "two = 1"}))
         assert (work / "f.txt").read_text() == "one = 1\ntwo = 1\n"
+
+
+# ── Field names of other edit tools ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("old, new", [("old_text", "new_text"), ("old_string", "new_string")])
+@pytest.mark.parametrize("flat", [True, False])
+def test_edit_with_field_names_of_other_tools(work, old, new, flat):
+    """Qwen4 sent old_text/new_text in three parallel edits; all were rejected."""
+    import asyncio
+    from agent.core.tool_calls import _FakeToolCall, execute_tool
+    (work / "f.txt").write_text("one = 0\ntwo = 0\n")
+    edit = {"path": "f.txt", old: "one = 0", new: "one = 1"}
+    r = json.loads(asyncio.run(execute_tool(_FakeToolCall("edit_file", edit if flat else {"chunks": [edit]}))))
+    assert r.get("ok"), r
+    assert (work / "f.txt").read_text() == "one = 1\ntwo = 0\n"
