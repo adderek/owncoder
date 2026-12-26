@@ -132,6 +132,49 @@ def validate_origin_host(handler: BaseHTTPRequestHandler) -> bool:
     return True
 
 
+def foreign_origin_write(handler: BaseHTTPRequestHandler) -> bool:
+    """Is this a write sent by a page of another server on the same host?
+    Such a request is refused even when it carries a valid cookie.
+
+    Cookies ignore ports, and SameSite counts every port of a host as one site.
+    So a page on `127.0.0.1:3000` (say, the dev server the agent has just
+    started) can POST here with our cookie attached and approve the agent's own
+    prompts. Browsers always send Origin with such a POST. "null" is what a page
+    that hides its origin sends; ours never does.
+
+    An allowed Origin under another name than Host is a reverse proxy that
+    rewrites Host, and stays accepted: SameSite keeps the cookie from it if it
+    is not.
+    """
+    if getattr(handler, "command", "GET") in ("GET", "HEAD"):
+        return False
+    origin = handler.headers.get("Origin", "")
+    if not origin:
+        return False            # not a browser; the token still applies
+    from urllib.parse import urlsplit
+    default = {"https": 443}.get(origin.split(":", 1)[0].lower(), 80)
+    try:
+        o = urlsplit(origin)
+        h = urlsplit("//" + handler.headers.get("Host", ""))
+        o_name, o_port = _site_name(o.hostname or ""), o.port or default
+        h_name, h_port = _site_name(h.hostname or ""), h.port or default
+    except ValueError:
+        return True
+    return not o_name or (o_name == h_name and o_port != h_port)
+
+
+FOREIGN_ORIGIN_ERROR = {"error": (
+    "forbidden — sent by a page that is not the one served here (Origin and Host "
+    "differ in port). Behind a reverse proxy, pass the browser's Host header on "
+    "with its port.")}
+
+
+def _site_name(name: str) -> str:
+    """*name* for comparison; every loopback spelling is one name."""
+    name = name.lower().rstrip(".")
+    return "localhost" if _name_allowed(name, {"localhost"}) else name
+
+
 # ── Session token ────────────────────────────────────────────────────────────
 
 _QUERY_RE = re.compile(r"\?[^\s\"]*")
@@ -212,8 +255,9 @@ class AuthState:
     def validate_cookie(self, handler: BaseHTTPRequestHandler) -> bool:
         """Authorised by the token cookie alone.
 
-        SameSite=Strict covers CSRF, so no double-submit header is required:
-        a cross-site request does not carry the cookie at all.
+        SameSite=Strict covers other sites: their requests do not carry the
+        cookie at all. It does not cover other ports of this host;
+        foreign_origin_write catches writes from those.
         """
         tok = _extract_cookie(handler, _TOKEN_COOKIE)
         return bool(tok) and self.validate_token(tok)

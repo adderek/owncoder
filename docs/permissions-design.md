@@ -83,7 +83,11 @@ reason = "pushes publish"   # optional; shown in the ask prompt / deny error
     (`.` matching everything).
   - file tools (`edit_file`, `write_file`, `read_file`, …) → the `path`
     argument, root-relative, glob only (`match = "src/**"`). Regex on paths
-    is refused at config-load time — paths are what globs are for.
+    is refused at config-load time — paths are what globs are for. The path is
+    normalised first (`./`, `..`, absolute, symlinks). `edit_file` is judged on
+    every file its chunks name; the strictest verdict decides the call.
+  - `ask`/`deny` rules match any spelling of the target (for a command: also
+    with its line breaks removed); `allow` rules match only the resolved one.
   - tools with no natural primary argument: `match` is a config error,
     caught at load (fail loud, not silently-never-matching).
 - The primary-argument table is a static dict in code
@@ -117,7 +121,8 @@ about this codebase.
 effect leaves this machine.** Force-push, remote branch deletion, history
 rewrite, `git clean -f`, `git config` of hooks/aliases, sudo, raw egress
 (curl/wget/ssh/scp/nc), publish to a registry, infrastructure apply/destroy,
-recursive force delete, scheduled work, saved-command deletion.
+recursive force delete, scheduled work, saved-command deletion. The command
+rules cover `run_argv` and `run_argv_bg` alike.
 
 Deliberately excluded, and the reasons matter as much as the list:
 
@@ -205,7 +210,8 @@ Reuses the existing `ask_user` signal path end-to-end:
 - Question: tool name, the matched rule's `reason`, and a compact rendering
   of the arguments (command string / path). Argument rendering passes through
   the existing redaction layer first — an ask prompt must not leak a secret
-  the tool output would have had masked.
+  the tool output would have had masked. A long argument shows both ends and
+  how many characters are not shown.
 - Choices: **Allow once** / **Allow for session** / **Deny** /
   **Deny for session**. "For session" answers append an in-memory rule at the
   *front* of the rule list (first-match-wins makes the grant/refusal sticky
@@ -231,7 +237,8 @@ Reuses the existing `ask_user` signal path end-to-end:
 - **Auto (classifier decides)**: offered when a classifier endpoint is usable
   (`classify.check_endpoint`, any `classify.mode`). Allows only label `safe`
   with confidence ≥ `classify.review_below_confidence`; anything else or
-  classifier down = deny. `/permissions auto on`: classifier answers first for
+  classifier down = deny. A call too long for the classifier to read in full is
+  never auto-approved. `/permissions auto on`: classifier answers first for
   every ask; non-safe/unavailable falls through to the human prompt.
 - **Approve-all** (`/permissions yolo`): every `ask` and every
   `confirm_action` tripwire → allow, logged at WARNING. `deny` rules and all
@@ -240,6 +247,10 @@ Reuses the existing `ask_user` signal path end-to-end:
   then two-phase: `/permissions yolo` prints a random code, `/permissions yolo
   <code>` within 60s arms it; a wrong code burns the pending confirmation.
   `/permissions yolo off` disarms. Intended for harness/sandbox testing.
+- HTTP UI and sidecar: parallel tool calls can have several prompts open. Each
+  `permission` event carries an `id`; `POST /api/permission` needs `{id, choice}`
+  and refuses an id that is no longer waiting. `/api/state` lists open prompts
+  under `permissions` (`ui/permission_requests.py`).
 - HTTP UI: an answered prompt box is removed and replaced by a one-line record
   in the turn's work fold (same for loop-guard prompts).
 

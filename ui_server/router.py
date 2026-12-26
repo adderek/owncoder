@@ -100,7 +100,11 @@ class _RouterHandler(BaseHTTPRequestHandler):
         logger.debug("router: " + fmt, *args)
 
     def _check_auth(self) -> bool:
-        from agent.ui_server.auth import origin_host_error, validate_origin_host
+        from agent.ui_server.auth import (
+            FOREIGN_ORIGIN_ERROR, foreign_origin_write, origin_host_error, validate_origin_host)
+        if foreign_origin_write(self):
+            self._json(FOREIGN_ORIGIN_ERROR, 403)
+            return False
         if not validate_origin_host(self):
             self._json(origin_host_error(self), 403)
             return False

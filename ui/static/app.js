@@ -879,7 +879,7 @@ function armPromptKeys(box) {
 
 // Digit shortcuts, guarded so they never eat a keystroke meant for the text.
 document.addEventListener('keydown', (e) => {
-  const box = permEl || lgEl;
+  const box = permEl() || lgEl;
   if (!box || e.ctrlKey || e.metaKey || e.altKey) return;
   const el = document.activeElement;
   if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) return;
@@ -941,8 +941,13 @@ function settlePrompt(box, summary) {
 // Permission prompt ([permissions] ask verdict): the tool call is held
 // server-side until answered. Same shape as the loop-guard prompt — mounted
 // outside the work fold, with a countdown, because no answer means DENY.
-let permEl = null;
-let permTimer = null;
+// Parallel tool calls ask at the same time, so there can be several, by id.
+const permPrompts = new Map();
+// The oldest waiting prompt: the one the number keys answer.
+function permEl() {
+  const first = permPrompts.values().next().value;
+  return first ? first.el : null;
+}
 // Another browser asks to connect (ui_server/client_auth.py). Same code is on
 // its waiting page — approve only if it matches the device you are holding.
 const connectEls = {};
@@ -970,7 +975,7 @@ function connectPrompt(ev) {
 }
 
 function permissionPrompt(ev) {
-  resolvePermission(null);   // stale prompt (reconnect edge) — clear it
+  if (permPrompts.has(ev.id)) return;   // already shown (state + live event)
   const opts = ev.options || [];
   const d = document.createElement('div');
   d.className = 'loopguard';
@@ -982,11 +987,14 @@ function permissionPrompt(ev) {
     fetch('/api/permission', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({choice: opts[Number(b.dataset.perm)]}),
+      body: JSON.stringify({id: ev.id, choice: opts[Number(b.dataset.perm)]}),
+    }).then(r => {
+      if (!r.ok) row('sys error', null, 'permission answer not accepted: this prompt is no longer waiting');
     }).catch(e => row('sys error', null, 'permission answer failed: ' + e));
   }));
   mount(d);
-  permEl = d;
+  const p = {el: d, timer: null};
+  permPrompts.set(ev.id, p);
   d.dataset.q = (ev.question || 'permission required').split('\n')[0];
   armPromptKeys(d);
   const note = d.querySelector('.lg-note');
@@ -994,17 +1002,22 @@ function permissionPrompt(ev) {
   let left = Math.round(ev.timeout);
   const tick = () => {
     note.textContent = 'denies in ' + left + 's';
-    if (left-- <= 0) resolvePermission('');
+    if (left-- <= 0) resolvePermission(ev.id, '');
   };
+  p.timer = setInterval(tick, 1000);
   tick();
-  permTimer = setInterval(tick, 1000);
 }
-function resolvePermission(choice) {
-  if (permTimer) { clearInterval(permTimer); permTimer = null; }
-  if (!permEl) return;
-  settlePrompt(permEl, '🔒 ' + permEl.dataset.q.replace(/^Permission:\s*/, '') + ' → ' +
+function resolvePermission(id, choice) {
+  const p = permPrompts.get(id);
+  if (!p) return;
+  clearInterval(p.timer);
+  permPrompts.delete(id);
+  settlePrompt(p.el, '🔒 ' + p.el.dataset.q.replace(/^Permission:\s*/, '') + ' → ' +
     (choice ? choice : 'denied (no answer)'));
-  permEl = null;
+}
+function dropPermissions() {
+  permPrompts.forEach(p => clearInterval(p.timer));
+  permPrompts.clear();
 }
 
 // What the tool actually returned. Folded away with everything else, but
@@ -1446,9 +1459,8 @@ function handle(ev) {
     setActivity('waiting');
     setBusy(true, 'permission — waiting for your decision');
   } else if (ev.type === 'permission_done') {
-    resolvePermission(ev.choice);
-    clearAttention();
-    setActivity('thinking');
+    resolvePermission(ev.id, ev.choice);
+    if (!permPrompts.size) { clearAttention(); setActivity('thinking'); }
   } else if (ev.type === 'loopguard') {
     endStream();
     loopGuardPrompt(ev);
@@ -4529,6 +4541,8 @@ function applyState(s) {
   setActivity(s.busy ? 'thinking' : 'idle');
   setBusy(s.busy);
   renderModelRestore(s.model_restore);
+  dropPermissions();     // a rebuilt view lost their boxes
+  (s.permissions || []).forEach(handle);
   stateLoaded = true;
 }
 

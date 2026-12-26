@@ -226,10 +226,11 @@ async def test_permission_prompt_is_published_and_answered():
     assert published[0]["timeout"] > 0
 
     # …answered the way the HTTP handler thread does it.
-    assert await asyncio.to_thread(wrapped.permission_choice, "allow") is True
+    assert await asyncio.to_thread(
+        wrapped.permissions.answer, published[0]["id"], "allow") is True
     assert await asyncio.wait_for(task, timeout=2) == "allow"
     done = _perm_events(wrapped, q)
-    assert done[-1] == {"type": "permission_done", "choice": "allow"}
+    assert done[-1] == {"type": "permission_done", "id": published[0]["id"], "choice": "allow"}
 
 
 async def test_an_unknown_choice_is_refused_rather_than_becoming_a_denial():
@@ -238,10 +239,11 @@ async def test_an_unknown_choice_is_refused_rather_than_becoming_a_denial():
     wrapped = _SidecarServer(_FakeInner())
     task = asyncio.create_task(wrapped.ask_permission("q", ["allow", "deny"]))
     await asyncio.sleep(0)
-    assert wrapped.permission_choice("allo") is False       # typo
-    assert wrapped.permission_choice("") is False
+    rid = wrapped.permissions.pending()[0]["id"]
+    assert wrapped.permissions.answer(rid, "allo") is False       # typo
+    assert wrapped.permissions.answer(rid, "") is False
     assert not task.done()
-    wrapped.permission_choice("deny")
+    wrapped.permissions.answer(rid, "deny")
     assert await asyncio.wait_for(task, timeout=2) == "deny"
 
 
@@ -249,7 +251,7 @@ def test_answering_when_nothing_is_pending_is_refused():
     from agent.ui.http_sidecar import _SidecarServer
 
     wrapped = _SidecarServer(_FakeInner())
-    assert wrapped.permission_choice("allow") is False
+    assert wrapped.permissions.answer("", "allow") is False
 
 
 async def test_no_answer_within_the_window_fails_closed():
@@ -259,7 +261,7 @@ async def test_no_answer_within_the_window_fails_closed():
     inner._agent = N(config=N(permissions=N(ask_timeout_s=0.05)))
     wrapped = _SidecarServer(inner)
     assert await wrapped.ask_permission("q", ["allow"]) == ""
-    assert wrapped.permission_fut is None        # state cleared for the next prompt
+    assert wrapped.permissions.pending() == []        # state cleared for the next prompt
 
 
 async def test_the_timeout_comes_from_the_permissions_config():
@@ -272,7 +274,7 @@ async def test_the_timeout_comes_from_the_permissions_config():
     task = asyncio.create_task(wrapped.ask_permission("q", ["allow"]))
     await asyncio.sleep(0)
     assert _perm_events(wrapped, q)[0]["timeout"] == 42.0
-    wrapped.permission_choice("allow")
+    wrapped.permissions.answer(wrapped.permissions.pending()[0]["id"], "allow")
     await asyncio.wait_for(task, timeout=2)
 
 

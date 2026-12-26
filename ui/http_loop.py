@@ -1027,11 +1027,11 @@ class _HttpUI:
         self.busy = False
         self.chat_task: asyncio.Task | None = None
         self.loop_guard_fut: asyncio.Future | None = None
-        # Pending permission prompt ([permissions] ask verdict). Same
-        # future-over-SSE shape as the loop guard: the turn engine awaits it, so
-        # no LLM calls burn while the human decides.
-        self.permission_fut: asyncio.Future | None = None
-        self.permission_options: list = []
+        # Pending permission prompts ([permissions] ask verdict). Same
+        # future-over-SSE shape as the loop guard: the turn engine awaits them,
+        # so no LLM calls burn while the human decides.
+        from agent.ui.permission_requests import PermissionRequests
+        self.permissions = PermissionRequests(self.bus.publish)
         # Set when the agent ended its turn with ask_user/blocked/…: the next
         # submitted text is the answer and must start a fresh turn, never be
         # injected into whatever else may be running (background QA, delegate).
@@ -1264,24 +1264,6 @@ class _HttpUI:
         """Resolve a pending loop-guard prompt from a handler thread."""
         fut = self.loop_guard_fut
         if fut is None:
-            return False
-
-        def _set() -> None:
-            if not fut.done():
-                fut.set_result(choice)
-
-        self.loop.call_soon_threadsafe(_set)
-        return True
-
-    def permission_choice(self, choice: str) -> bool:
-        """Resolve a pending permission prompt from a handler thread.
-
-        An unknown choice is refused here rather than passed through: the
-        permission engine treats anything it does not recognise as a denial, and
-        a typo silently becoming "deny" would look like the agent misbehaving.
-        """
-        fut = self.permission_fut
-        if fut is None or choice not in self.permission_options:
             return False
 
         def _set() -> None:
@@ -1636,6 +1618,7 @@ class _HttpUI:
             "vision": bool(info.get("vision")),
             "tokens": self.server.token_estimate(),
             "busy": self.busy,
+            "permissions": self.permissions.pending(),
             "workdir": self.workdir(),
             "session": self.session.id if self.session else "",
             "session_name": (
@@ -3046,6 +3029,10 @@ def _make_handler(ui: _HttpUI):
                     self._json({"error": "forbidden — direct access blocked (use router)"}, 403)
                     return False
                 return True
+            from agent.ui_server.auth import FOREIGN_ORIGIN_ERROR, foreign_origin_write
+            if foreign_origin_write(self):
+                self._json(FOREIGN_ORIGIN_ERROR, 403)
+                return False
             if ui.auth.validate_cookie(self):
                 return True
             if _clients() is not None:
@@ -3371,11 +3358,11 @@ def _make_handler(ui: _HttpUI):
                     self._json({"ok": False, "msg": "no loop-guard prompt pending"})
             elif self.path == "/api/permission":
                 choice = str(payload.get("choice") or "")
-                if ui.permission_choice(choice):
+                if ui.permissions.answer(str(payload.get("id") or ""), choice):
                     self._json({"ok": True})
                 else:
-                    self._json({"ok": False,
-                                "msg": "no permission prompt pending, or unknown choice"}, 400)
+                    self._json({"ok": False, "msg": "this permission prompt is no longer "
+                                                    "waiting, or unknown choice"}, 400)
             elif self.path == "/api/model":
                 self._json(ui.model_action(payload))
             elif self.path == "/api/background":
@@ -4390,6 +4377,12 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
              "text": f"unknown command {cmd} — /help for the list"})
 
 
+def _shutting_down() -> bool:
+    """Was the current task itself cancelled (Ctrl+C, server shutdown)?"""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 async def http_loop(agent: "Agent", session=None, server: "UIServerProtocol | None" = None):
     from rich.console import Console
     from agent.ui_server import build_ui_server
@@ -4518,6 +4511,8 @@ async def http_loop(agent: "Agent", session=None, server: "UIServerProtocol | No
     pub = ui.bus.publish
     try:
         while True:
+            if _shutting_down():
+                break       # Ctrl+C arrived while a turn swallowed the cancel
             item = await ui.prompt_queue.get()
             is_loop_turn = False
             if isinstance(item, dict) and item.get("loop"):
@@ -4587,21 +4582,8 @@ async def http_loop(agent: "Agent", session=None, server: "UIServerProtocol | No
 
             async def _on_permission_ask(question: str, options: list) -> str:
                 """Permission prompt over SSE. No answer = deny (fail closed)."""
-                fut: asyncio.Future = loop.create_future()
-                ui.permission_fut = fut
-                ui.permission_options = list(options)
-                timeout = _permissions.ask_timeout(_agent_config(ui.server))
-                pub({"type": "permission", "question": question,
-                     "options": list(options), "timeout": timeout})
-                try:
-                    choice = await asyncio.wait_for(fut, timeout=timeout)
-                except asyncio.TimeoutError:
-                    choice = ""
-                finally:
-                    ui.permission_fut = None
-                    ui.permission_options = []
-                pub({"type": "permission_done", "choice": choice})
-                return choice
+                return await ui.permissions.ask(
+                    question, options, _permissions.ask_timeout(_agent_config(ui.server)))
 
             try:
                 _permissions.set_asker(_on_permission_ask)
@@ -4713,8 +4695,10 @@ async def http_loop(agent: "Agent", session=None, server: "UIServerProtocol | No
                         pub({"type": "sys",
                              "text": f"↻ loop finished: {ui.prompt_loop.done} iteration(s)."})
             except asyncio.CancelledError:
-                if not chat_task.cancelled():
-                    raise  # our own coroutine was cancelled (shutdown) — propagate
+                # Ctrl+C cancels this coroutine and, through the await, the turn
+                # too: a cancelled turn alone does not mean "hard stop".
+                if _shutting_down() or not chat_task.cancelled():
+                    raise
                 pub({"type": "sys", "error": True,
                      "text": "⛔ hard stop — turn aborted; last exchange may be incomplete"})
                 if ui.prompt_loop.active:

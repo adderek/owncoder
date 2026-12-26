@@ -42,19 +42,19 @@ class TestHints:
 
 class TestGuards:
     def test_digits_typed_into_a_field_are_not_answers(self):
-        i = APP_JS.index("const box = permEl || lgEl;")
+        i = APP_JS.index("const box = permEl() || lgEl;")
         body = APP_JS[i:i + 600]
         assert "el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'" in body
 
     def test_modified_digits_are_left_to_the_browser(self):
-        i = APP_JS.index("const box = permEl || lgEl;")
+        i = APP_JS.index("const box = permEl() || lgEl;")
         assert "e.ctrlKey || e.metaKey || e.altKey" in APP_JS[i - 120:i + 120]
 
     def test_nothing_happens_without_a_pending_prompt(self):
-        i = APP_JS.index("const box = permEl || lgEl;")
+        i = APP_JS.index("const box = permEl() || lgEl;")
         assert "if (!box" in APP_JS[i:i + 120]
 
     def test_a_digit_beyond_the_choices_does_nothing(self):
-        i = APP_JS.index("const box = permEl || lgEl;")
+        i = APP_JS.index("const box = permEl() || lgEl;")
         body = APP_JS[i:i + 600]
         assert "if (!btn) return;" in body

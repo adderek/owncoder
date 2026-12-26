@@ -81,7 +81,9 @@ td { font-variant-numeric: tabular-nums; }
 /* Permission box: fixed above the input bar, because the agent is blocked on it
    and it must not scroll out of view with the transcript. */
 #perm { position: fixed; bottom: 52px; left: 8px; right: 8px; max-width: 760px; margin: 0 auto;
-        background: #2a2028; border: 1px solid #e0a63f; border-radius: 8px; padding: 10px; z-index: 2; }
+        background: #2a2028; border: 1px solid #e0a63f; border-radius: 8px; padding: 10px; z-index: 2;
+        max-height: 60vh; overflow: auto; }
+#perm > div + div { margin-top: 12px; }
 @media (prefers-color-scheme: light) { #perm { background: #fff6e5; } }
 .perm-q { margin-bottom: 8px; white-space: pre-wrap; }
 .perm-opts { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -115,6 +117,7 @@ async function boot() {
   document.getElementById('dot').className = s.busy ? 'busy' : '';
   log.innerHTML = '';
   for (const m of s.messages) m.role === 'user' ? row('user', m.content) : mdRow('assistant', m.content);
+  (s.permissions || []).forEach(askPermission);
   connect();
 }
 function connect() {
@@ -135,7 +138,7 @@ function connect() {
     else if (ev.type === 'state') document.getElementById('dot').className = ev.state === 'busy' ? 'busy' : '';
     else if (ev.type === 'tokens') document.getElementById('tok').textContent = ev.used.toLocaleString() + '/' + ev.ctx.toLocaleString();
     else if (ev.type === 'permission') askPermission(ev);
-    else if (ev.type === 'permission_done') clearPermission(ev.choice);
+    else if (ev.type === 'permission_done') clearPermission(ev.id, ev.choice);
   };
   es.onerror = () => setTimeout(connect, 2000);
 }
@@ -162,11 +165,16 @@ function notifyDone() {
 // Permission prompt. The agent is blocked until this is answered and no answer
 // is a denial, so the box pins itself above the input and counts down out loud
 // rather than scrolling away with the transcript.
-let permBox = null, permTimer = null;
+const permBoxes = new Map();   // prompt id → {box, timer, options}, oldest first
 function askPermission(ev) {
-  clearPermission(null);
+  if (permBoxes.has(ev.id)) return;
+  let wrap = document.getElementById('perm');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'perm';
+    document.body.appendChild(wrap);
+  }
   const box = document.createElement('div');
-  box.id = 'perm';
   const q = document.createElement('div');
   q.className = 'perm-q';
   q.textContent = ev.question;
@@ -176,37 +184,46 @@ function askPermission(ev) {
   (ev.options || []).forEach((opt, i) => {
     const b = document.createElement('button');
     b.textContent = (i + 1) + '. ' + opt;
-    b.onclick = () => answerPermission(opt);
+    b.onclick = () => answerPermission(ev.id, opt);
     opts.appendChild(b);
   });
   box.appendChild(opts);
   const hint = document.createElement('div');
   hint.className = 'perm-hint';
   box.appendChild(hint);
-  document.body.appendChild(box);
-  permBox = box;
-  let left = Math.round(ev.timeout || 0);
+  wrap.appendChild(box);
+  const p = {box, timer: null, options: ev.options || []};
+  permBoxes.set(ev.id, p);
+  if (ev.timeout == null) { hint.textContent = 'no timeout'; return; }
+  let left = Math.round(ev.timeout);
   const tick = () => {
     hint.textContent = left > 0 ? 'denies in ' + left + 's' : 'denied (no answer)';
-    if (left-- <= 0) clearInterval(permTimer);
+    if (left-- <= 0) clearInterval(p.timer);
   };
+  p.timer = setInterval(tick, 1000);
   tick();
-  permTimer = setInterval(tick, 1000);
-  document.onkeydown = (e) => {
-    const n = parseInt(e.key, 10);
-    if (permBox && n >= 1 && n <= (ev.options || []).length) answerPermission(ev.options[n - 1]);
-  };
 }
-async function answerPermission(choice) {
+document.addEventListener('keydown', (e) => {
+  const el = document.activeElement;
+  if (!permBoxes.size || e.ctrlKey || e.metaKey || e.altKey || (el && el.tagName === 'INPUT')) return;
+  const [id, p] = permBoxes.entries().next().value;
+  const n = parseInt(e.key, 10);
+  if (n >= 1 && n <= p.options.length) { e.preventDefault(); answerPermission(id, p.options[n - 1]); }
+});
+async function answerPermission(id, choice) {
   try {
     await fetch('/api/permission', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                    body: JSON.stringify({choice})});
+                                    body: JSON.stringify({id, choice})});
   } catch (e) { row('sys', 'permission answer failed: ' + e); }
 }
-function clearPermission(choice) {
-  if (permTimer) { clearInterval(permTimer); permTimer = null; }
-  if (permBox) { permBox.remove(); permBox = null; document.onkeydown = null; }
-  if (choice !== null && choice !== undefined) row('sys', 'permission: ' + (choice || 'denied (no answer)'));
+function clearPermission(id, choice) {
+  const p = permBoxes.get(id);
+  if (!p) return;
+  clearInterval(p.timer);
+  p.box.remove();
+  permBoxes.delete(id);
+  if (!permBoxes.size) document.getElementById('perm').remove();
+  row('sys', 'permission: ' + (choice || 'denied (no answer)'));
 }
 
 async function send() {
@@ -267,9 +284,8 @@ class _SidecarServer:
         self.auth = AuthState()   # per-process token, gates every /api/ call
         self.bus = _EventBus()
         self.busy = False
-        self.permission_fut: asyncio.Future | None = None
-        self.permission_options: list = []
-        self.permission_loop = None
+        from agent.ui.permission_requests import PermissionRequests
+        self.permissions = PermissionRequests(self.bus.publish)
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -287,46 +303,13 @@ class _SidecarServer:
         does not recognise as a denial, so a closed tab or a timeout fails
         closed rather than granting.
         """
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future = loop.create_future()
         timeout: float | None = 300.0
         try:
             from agent.security.permissions import ask_timeout
             timeout = ask_timeout(_agent_config(self._inner))
         except Exception:
             logger.debug("sidecar: permission timeout unreadable", exc_info=True)
-        self.permission_loop = loop
-        self.permission_fut = fut
-        self.permission_options = list(options)
-        self.bus.publish({"type": "permission", "question": question,
-                          "options": list(options), "timeout": timeout})
-        try:
-            choice = await asyncio.wait_for(fut, timeout=timeout)
-        except asyncio.TimeoutError:
-            choice = ""
-        finally:
-            self.permission_fut = None
-            self.permission_options = []
-        self.bus.publish({"type": "permission_done", "choice": choice})
-        return choice
-
-    def permission_choice(self, choice: str) -> bool:
-        """Resolve a pending prompt from an HTTP handler thread.
-
-        An unrecognised choice is refused here rather than forwarded: it would
-        otherwise become a silent denial that looks like a bug in the agent.
-        """
-        fut = self.permission_fut
-        loop = self.permission_loop
-        if fut is None or loop is None or choice not in self.permission_options:
-            return False
-
-        def _set() -> None:
-            if not fut.done():
-                fut.set_result(choice)
-
-        loop.call_soon_threadsafe(_set)
-        return True
+        return await self.permissions.ask(question, options, timeout)
 
     async def chat(self, text: str, session_id: str = "", on_token=None,
                     on_tool_call=None, on_tool_result=None, on_usage=None,
@@ -407,9 +390,14 @@ def _make_sidecar_handler(wrapped: "_SidecarServer"):
             that job could read the conversation or approve the agent's own
             permission prompts.
             """
-            from agent.ui_server.auth import origin_host_error, validate_origin_host
+            from agent.ui_server.auth import (
+                FOREIGN_ORIGIN_ERROR, foreign_origin_write, origin_host_error,
+                validate_origin_host)
             if not validate_origin_host(self):
                 self._json(origin_host_error(self), 403)
+                return False
+            if foreign_origin_write(self):
+                self._json(FOREIGN_ORIGIN_ERROR, 403)
                 return False
             return True
 
@@ -490,6 +478,7 @@ def _make_sidecar_handler(wrapped: "_SidecarServer"):
                 "ctx_window": info["ctx_window"],
                 "tokens": inner.token_estimate(),
                 "busy": wrapped.busy,
+                "permissions": wrapped.permissions.pending(),
                 "session": sess_id,
                 "session_name": sess_name,
                 "messages": messages,
@@ -533,11 +522,11 @@ def _make_sidecar_handler(wrapped: "_SidecarServer"):
                 return
             if self.path == "/api/permission":
                 choice = str(payload.get("choice") or "")
-                if wrapped.permission_choice(choice):
+                if wrapped.permissions.answer(str(payload.get("id") or ""), choice):
                     self._json({"ok": True})
                 else:
-                    self._json({"ok": False, "msg": "no permission prompt pending, "
-                                                    "or unknown choice"}, 400)
+                    self._json({"ok": False, "msg": "this permission prompt is no longer "
+                                                    "waiting, or unknown choice"}, 400)
                 return
             text = str(payload.get("text") or "").strip()
             if not text:

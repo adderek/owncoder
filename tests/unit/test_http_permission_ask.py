@@ -24,56 +24,42 @@ def _ui(loop):
     return _HttpUI(_FakeServer(), None, loop)
 
 
-class TestPermissionChoice:
-    def test_no_pending_prompt_is_refused(self):
-        loop = asyncio.new_event_loop()
-        try:
-            assert _ui(loop).permission_choice("Allow once") is False
-        finally:
-            loop.close()
+async def _raise_prompt(ui, options):
+    """→ (the waiting ask, its id)."""
+    q = ui.bus.subscribe()
+    task = asyncio.create_task(ui.permissions.ask("q", options, 5.0))
+    await asyncio.sleep(0)
+    return task, q.get_nowait()["id"]
 
-    def test_unknown_choice_is_refused(self):
+
+class TestPermissionChoice:
+    async def test_no_pending_prompt_is_refused(self):
+        assert _ui(asyncio.get_running_loop()).permissions.answer("x", "Allow once") is False
+
+    async def test_unknown_choice_is_refused(self):
         """The engine treats anything unrecognised as a denial, so a typo must be
         rejected loudly here rather than silently becoming a deny."""
-        async def scenario():
-            loop = asyncio.get_running_loop()
-            ui = _ui(loop)
-            ui.permission_fut = loop.create_future()
-            ui.permission_options = ["Allow once", "Deny"]
-            assert ui.permission_choice("allow once") is False   # wrong case
-            assert ui.permission_choice("Whatever") is False
-            assert not ui.permission_fut.done()
+        ui = _ui(asyncio.get_running_loop())
+        task, rid = await _raise_prompt(ui, ["Allow once", "Deny"])
+        assert ui.permissions.answer(rid, "allow once") is False   # wrong case
+        assert ui.permissions.answer(rid, "Whatever") is False
+        assert not task.done()
+        assert ui.permissions.answer(rid, "Allow once") is True
+        assert await asyncio.wait_for(task, timeout=1) == "Allow once"
 
-        asyncio.run(scenario())
-
-    def test_known_choice_resolves_the_future(self):
-        async def scenario():
-            loop = asyncio.get_running_loop()
-            ui = _ui(loop)
-            fut = loop.create_future()
-            ui.permission_fut = fut
-            ui.permission_options = ["Allow once", "Deny"]
-            assert ui.permission_choice("Allow once") is True
-            assert await asyncio.wait_for(fut, timeout=1) == "Allow once"
-
-        asyncio.run(scenario())
-
-    def test_resolution_works_from_another_thread(self):
+    async def test_resolution_works_from_another_thread(self):
         """Handlers run on HTTP threads, not the agent's event loop."""
-        async def scenario():
-            import threading
+        ui = _ui(asyncio.get_running_loop())
+        task, rid = await _raise_prompt(ui, ["Deny for session"])
+        assert await asyncio.to_thread(ui.permissions.answer, rid, "Deny for session")
+        assert await asyncio.wait_for(task, timeout=2) == "Deny for session"
 
-            loop = asyncio.get_running_loop()
-            ui = _ui(loop)
-            fut = loop.create_future()
-            ui.permission_fut = fut
-            ui.permission_options = ["Deny for session"]
-            threading.Thread(
-                target=lambda: ui.permission_choice("Deny for session"), daemon=True,
-            ).start()
-            assert await asyncio.wait_for(fut, timeout=2) == "Deny for session"
-
-        asyncio.run(scenario())
+    async def test_an_answered_prompt_cannot_be_answered_again(self):
+        ui = _ui(asyncio.get_running_loop())
+        task, rid = await _raise_prompt(ui, ["Allow once", "Deny"])
+        assert ui.permissions.answer(rid, "Deny") is True
+        assert ui.permissions.answer(rid, "Allow once") is False    # second tab
+        assert await asyncio.wait_for(task, timeout=1) == "Deny"
 
 
 class TestAskerIntegration:

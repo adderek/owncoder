@@ -977,7 +977,15 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
             if session is not None:
                 server.save_session(session)
 
+        # Parallel tool calls ask at the same time, and there is one terminal:
+        # without the lock an answer could go to the other question.
+        _ask_lock = asyncio.Lock()
+
         async def _on_permission_ask(question: str, options: list) -> str:
+            async with _ask_lock:
+                return await _ask_permission(question, options)
+
+        async def _ask_permission(question: str, options: list) -> str:
             """Permission prompt — same pause-spinner/ask/resume idiom as the
             loop guard. Anything unparseable answers Deny: fail closed."""
             _spinner_stop.set()
