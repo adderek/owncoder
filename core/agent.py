@@ -30,6 +30,7 @@ def _stale_top_dirs(paths: list[str], limit: int = 3) -> list[str]:
                     key=lambda t: (-t[1], t[0]))
     return [d for d, _n in ranked[:limit]]
 from agent import prompt_compiler as _prompt_compiler
+from . import markers
 from .turn import _post_turn_capture_and_summarize, run_turn
 from .history_ops import _collapse_tool_rounds, _merge_consecutive_assistants
 from .changeset import open_window as _changeset_open_window, paths_from_tool_call
@@ -44,6 +45,9 @@ if TYPE_CHECKING:
     from agent.config import Config
 
 logger = logging.getLogger(__name__)
+
+_CONTINUE_NOTE = ("The user asked you to continue. Go on from where the conversation above "
+                  "stopped; do not repeat work or text that is already there.")
 
 
 def _describe_turn_failure(exc: BaseException) -> str:
@@ -1163,6 +1167,16 @@ class Agent:
                     pass
             self._inject_similar_sessions(user_input, embedding=precomputed_embedding)
             self._refresh_notes_context(user_input, embedding=precomputed_embedding)
+        else:
+            # A request may not end in an assistant message (normalize_api_messages
+            # drops it), and that is where a failed or finished turn leaves its
+            # folded work: without a message after it "continue" started from zero.
+            # Labelled, so it does not pass for the user's latest request.
+            _last = next((m for m in reversed(self.messages) if m.get("role") != "system"), None)
+            if _last is not None and _last.get("role") == "assistant" and not _last.get("tool_calls"):
+                self.messages.append({
+                    "role": "user", "content": markers.mark(_CONTINUE_NOTE),
+                    "_injected_kind": "continue", "_source": "harness"})
         self._refresh_skills_context()
         if on_user_message is not None:
             on_user_message()

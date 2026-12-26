@@ -49,6 +49,11 @@ _REASONING_CUT_NOTE = (
     "nothing from it was kept. Do not restart the whole analysis: take the next "
     "concrete step now with a tool call, keeping the reasoning short.")
 _REASONING_CUT_PLACEHOLDER = "[removed: reasoning stopped by the repetition guard]"
+# Consecutive replies cut off at the output-token limit that are continued.
+_MAX_LENGTH_CONTINUES = 3
+_LENGTH_CONTINUE_NOTE = (
+    "Your last reply was cut off at the output-token limit. Continue it from exactly "
+    "where it stopped. Do not repeat anything already written and do not comment on the cut.")
 # Loop guard: the first trip in a turn warns instead of ending the turn.
 _LOOP_WARN_PLACEHOLDER = "[not run: tool calls held back by the loop guard]"
 _LOOP_WARN_NOTE = (
@@ -430,6 +435,7 @@ async def run_turn(
     _justify_pending_content: str | None = None
     _justify_messages_snapshot: list | None = None  # messages state just after original response, before justify prompt
     content_parts: list[str] = []
+    length_continues = 0   # in a row; a tool round resets it
     iter_count = 0
     _read_path_counts: dict[str, int] = {}
     _read_advance: dict[str, int] = {}   # per-path auto-advance offset
@@ -722,6 +728,7 @@ async def run_turn(
                         token_stats_out=turn_token_stats,
                         watch_cut_ok=_watch_retries < int(getattr(_watch_cfg, "max_retries", 0)),
                         watch_ctx=_watch_ctx(),
+                        **({"continuing": True} if length_continues else {}),
                     )
                 if config.llm.cache_ttl > 0:
                     mark_request(config.llm.base_url, config.llm.model)
@@ -1226,6 +1233,7 @@ async def run_turn(
                                                 "_source": "harness"}]
                         return "".join(content_parts + [note]), messages
 
+            length_continues = 0
             clean_content = _strip_tool_blocks(msg.content or "") if msg.content else None
             messages = messages + [stamp_reasoning({
                 "role": "assistant",
@@ -1625,7 +1633,27 @@ async def run_turn(
             or _has_fake_tool_summary(content)
             or _has_harness_marker(content)
         )
-        if (fallback_enabled and (iter_count == 0 or _is_narrating_tool_use(content)
+        # Cut off at the output limit: ask for the rest. The request has to end in a
+        # user message — a trailing assistant one is dropped before the call
+        # (normalize_api_messages), and the model then wrote the same reply again,
+        # without a limit. Ahead of the nudges, which would ask half an answer to
+        # justify itself.
+        _cut_off = (finish_reason == "length" and bool(content.strip()) and not _fabricated_call
+                    and (already_nudged or not fallback_enabled
+                         or not _is_narrating_tool_use(content)))
+        if _cut_off and length_continues < _MAX_LENGTH_CONTINUES:
+            length_continues += 1
+            logger.info("run_turn: finish_reason=length, auto-continuing %d/%d",
+                        length_continues, _MAX_LENGTH_CONTINUES)
+            _phase("auto_continue", f"finish_reason=length {length_continues}/{_MAX_LENGTH_CONTINUES}")
+            content_parts.append(content)
+            messages = messages + [
+                stamp_reasoning({"role": "assistant", "content": content}),
+                _injected("cut off", _LENGTH_CONTINUE_NOTE, _nudged=True),
+            ]
+            continue
+
+        if (fallback_enabled and not _cut_off and (iter_count == 0 or _is_narrating_tool_use(content)
                                   or _fabricated_call)
                 and (not already_nudged or _fabricated_call) and nudge_count < MAX_NUDGES):
             messages_with_current = messages + [stamp_reasoning({"role": "assistant", "content": content})]
@@ -1692,22 +1720,6 @@ async def run_turn(
                 messages = messages + [summary, {"role": "assistant", "content": human}]
                 return human, messages
 
-        if finish_reason == "length" and content.strip():
-            logger.info("run_turn: finish_reason=length, auto-continuing")
-            _phase("auto_continue", "finish_reason=length")
-            content_parts.append(content)
-            if (
-                messages
-                and messages[-1].get("role") == "assistant"
-                and not messages[-1].get("tool_calls")
-            ):
-                prev = messages[-1]
-                merged = {**prev, "role": "assistant", "content": (prev.get("content") or "") + content}
-                messages = messages[:-1] + [stamp_reasoning(merged)]
-            else:
-                messages = messages + [stamp_reasoning({"role": "assistant", "content": content})]
-            continue
-
         if not content.strip():
             logger.warning("run_turn: model returned empty/blank response (finish_reason=%r)", finish_reason)
         if (_has_unexecuted_agent_exec(content) or _has_pseudo_tool_tag(content)
@@ -1748,6 +1760,10 @@ async def run_turn(
                               "session": session_id, "turn": turn_index}
             continue
 
+        if _cut_off:
+            logger.warning("run_turn: reply still cut off after %d continuations", length_continues)
+            content += (f"\n\n[reply cut off at the output limit after {length_continues} "
+                        f"continuations — type 'continue' to keep going]")
         content_parts.append(content)
         messages = messages + [stamp_reasoning({"role": "assistant", "content": content})]
         messages = _collapse_tool_rounds(messages, side_log=side_log, turn_id=turn_index)

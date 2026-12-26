@@ -230,15 +230,21 @@ def _unexecuted_tool_names(text: str) -> list[str]:
     return names
 
 
-# Role labels that leak as residue right after a control token (e.g. "<|im_start|>thought").
-# Only stripped when adjacent to a control token — a bare occurrence in prose is real text.
+# Role labels that leak as residue right after a control token (e.g. "<|im_start|>thought",
+# "<|im_start|>assistantHello"). Only stripped when adjacent to a control token — a bare
+# occurrence is real text ("userId", "ask the user").
 _ROLE_ALT = r"thought|user|assistant|system|tool"
-# Strip thinking-mode special tokens leaked into content by some models (Gemma 4, DeepSeek, etc.),
-# plus an optional role label trailing the token (the actual leak signal).
-_LEAK_RE = re.compile(r"<[^>]*\|[^>]*>(?:\s*(?i:" + _ROLE_ALT + r")\b)?")
-# ChatML-style tokens like <|im_start|>, <|im_end|>, <|imend>, <|imendend>
-_CHATML_TOKEN_RE = re.compile(r"<\|[^>]*>(?:\s*(?i:" + _ROLE_ALT + r")\b)?")
-_THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+# Control tokens leaked into content: <|im_start|>, <|imend>, <channel|>, Gemma's <|"|>,
+# DeepSeek's fullwidth <｜tool▁calls▁begin｜>. The pipe must touch the bracket and the name
+# must be one word: "<a || b>", "x < 1 | y > 2" and "Map<A|B>" are code.
+_CTRL_NAME = r'(?:[\w▁./:-]{1,64}|")'
+_CTRL_TOKEN_RE = re.compile(
+    r"(?:<[|｜]" + _CTRL_NAME + r"[|｜]?>|<" + _CTRL_NAME + r"[|｜]>)"
+    r"(?:\s*(?i:" + _ROLE_ALT + r")(?:\b|(?=[A-Z])))?"
+)
+_TRAILING_CTRL_RE = re.compile(r"(?:\s*" + _CTRL_TOKEN_RE.pattern + r")+\s*\Z")
+# A leaked thinking label with its token already gone: "thoughtLet me fix this", or alone.
+_LEADING_THOUGHT_RE = re.compile(r"\A\s*thought(?:(?=[A-Z])|\s*\Z)")
 
 
 # A deadloop repeats a whole LINE, not a token, so the token-run check below is
@@ -398,22 +404,47 @@ def _mark_unexecuted_tool_tags(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+def _strip_think_blocks(text: str) -> str:
+    """Drop <think>...</think>, except where the opening tag is quoted in code."""
+    pos = 0
+    while (start := text.find("<think>", pos)) != -1:
+        code = next((m for m in _CODE_REGION_RE.finditer(text) if m.start() <= start < m.end()), None)
+        if code is not None:
+            pos = code.end()
+            continue
+        end = text.find("</think>", start)
+        if end == -1:
+            break
+        text = text[:start] + text[end + len("</think>"):]
+        pos = start
+    return text
+
+
 def _clean_output(text: str) -> str:
-    """Strip leaked control tokens and thinking artifacts from model output."""
-    text = _THINK_TAG_RE.sub("", text)
-    text = _LEAK_RE.sub("", text)
-    text = _CHATML_TOKEN_RE.sub("", text)
-    # Strip role words glued to capitalized content (e.g. "thoughtAdd login").
-    # No \s* and a case-sensitive [A-Z] lookahead: only the no-space concatenation
-    # is stripped. A global re.IGNORECASE made [A-Z] match lowercase too, so
-    # "systemu" -> "system"+"u" matched and got mangled to " u" mid-word.
-    text = re.sub(
-        r"\b(?i:" + _ROLE_ALT + r")(?=[A-Z])",
-        " ", text,
-    )
-    # Strip orphaned role word at end (remaining after token stripping)
-    text = re.sub(r"\s*\b(?i:" + _ROLE_ALT + r")\s*$", "", text)
-    return text.strip()
+    """Strip leaked control tokens and thinking artifacts from model output.
+
+    Code regions are left alone: a token quoted there is content. The exception is
+    a run of tokens at the very end, which can follow an unterminated fence.
+    """
+    text = _strip_think_blocks(text)
+    text = _TRAILING_CTRL_RE.sub("", text)
+    text = "".join(_CTRL_TOKEN_RE.sub("", seg) if is_prose else seg
+                   for is_prose, seg in _split_prose_code(text))
+    return _LEADING_THOUGHT_RE.sub("", text).strip()
+
+
+def _clean_part(raw: str, *, keep_head: bool, keep_tail: bool) -> str:
+    """_clean_output for one part of a reply that is joined from several calls.
+
+    The whitespace at a cut belongs to the text: without it "x = 1\n" + "y = 2"
+    is joined into one line.
+    """
+    text = _clean_output(raw)
+    if not text:
+        return text
+    head = raw[:len(raw) - len(raw.lstrip())] if keep_head else ""
+    tail = raw[len(raw.rstrip()):] if keep_tail else ""
+    return head + text + tail
 
 
 def _has_unexecuted_agent_exec(text: str) -> bool:
@@ -536,7 +567,7 @@ async def _await_budgeted(aw, *, budget_s: int, heartbeat_s: int, waiting_for: s
                 logger.exception("on_heartbeat callback failed")
 
 
-async def _stream_response(client, config: "Config", api_messages, tools, on_token, on_usage=None, on_reasoning=None, stop_event=None, on_stall_progress=None, token_stats_out: list | None = None, watch_cut_ok: bool = True, watch_ctx=None):
+async def _stream_response(client, config: "Config", api_messages, tools, on_token, on_usage=None, on_reasoning=None, stop_event=None, on_stall_progress=None, token_stats_out: list | None = None, watch_cut_ok: bool = True, watch_ctx=None, continuing: bool = False):
     from agent._tokens import count_tokens_approx
     from agent.memory.compactor import _count_tokens_approx
     from agent.core.model_status import _inc as _ms_inc, _dec as _ms_dec, provider_label
@@ -780,7 +811,8 @@ async def _stream_response(client, config: "Config", api_messages, tools, on_tok
         token_stats.publish(record)
 
     raw_content = "".join(content_parts)
-    full_content = _clean_output(raw_content)
+    full_content = _clean_part(raw_content, keep_head=continuing,
+                               keep_tail=finish_reason == "length" and not tc_acc)
     if tc_acc:
         tool_calls = []
         for idx in sorted(tc_acc):
@@ -806,7 +838,9 @@ async def _stream_response(client, config: "Config", api_messages, tools, on_tok
         text_calls = _parse_text_tool_calls(raw_content)
         if text_calls:
             tool_calls = [_FakeToolCall(c["name"], c["arguments"]) for c in text_calls]
-            full_content = _strip_text_tool_calls(full_content)
+            # From the raw text, where the calls were found: cleaning first
+            # removes Gemma's <|"|> quotes and moves the end of a call.
+            full_content = _clean_output(_strip_text_tool_calls(raw_content))
         else:
             # Fallback: Qwen3 <function=name>...<parameter>...</parameter> XML
             text_calls = _parse_qwen_function_xml(raw_content)
