@@ -32,6 +32,18 @@ class SlashHandlerMixin:
     async def _run_slash(self, cmd: str, arg: str) -> None:
         t = self._t
 
+        from agent.ui.slash_shared import SHARED, SlashContext, run_shared_async
+        if cmd in SHARED:
+            ctx = SlashContext(self._server, getattr(self._server, "_agent", None), self._session)
+            ok, msg = await run_shared_async(cmd, ctx, arg)
+            if ok is None:
+                self._write_sys(_escape(msg))
+                return
+            color = t.success if ok else t.warning
+            for line in msg.splitlines():
+                self._write_sys(f"[{color}]{line}[/{color}]")
+            return
+
         if cmd in ("/help", "/?"):
             from agent.ui.readline_loop import _make_help_text
             self._write_sys(_make_help_text(t))
@@ -169,13 +181,6 @@ class SlashHandlerMixin:
         elif cmd in ("/continue", "/c"):
             self._begin_chat("continue")
 
-        elif cmd in ("/bg", "/background"):
-            from agent.ui.slash import _apply_bg
-            ok, msg = _apply_bg(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
         elif cmd == "/loop":
             from agent.core.prompt_loop import parse_loop_args, PromptLoop
             if not hasattr(self, "_prompt_loop"):
@@ -205,13 +210,6 @@ class SlashHandlerMixin:
                     f"[{t.success}]loop started ({iv}{lim}): "
                     f"{params['prompt'][:100]} — /loop stop to end[/{t.success}]")
                 self._begin_chat(params["prompt"])
-
-        elif cmd == "/goal":
-            from agent.ui.slash import _apply_goal
-            ok, msg = _apply_goal(self._server._agent, arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
 
         elif cmd == "/clear":
             self.query_one("#chat-log", self._wt.ConversationView).clear()
@@ -260,33 +258,9 @@ class SlashHandlerMixin:
                 except Exception:
                     pass
 
-        elif cmd in ("/perf", "/timing"):
-            from agent.metrics.turn_metrics import run_perf_command, run_perf_all_command
-            if arg.strip().lower() == "all":
-                self._write_sys(_escape(run_perf_all_command()))
-            else:
-                _sl = getattr(self._server._agent, "_side_log", None)
-                _dir = getattr(_sl, "session_dir", None) if _sl is not None else None
-                self._write_sys(_escape(run_perf_command(
-                    _dir, getattr(self._server._agent, "_model_entry_name", None))))
-
-        elif cmd in ("/modelcalls", "/mc"):
-            from agent.metrics.model_calls import run_modelcalls_command
-            self._write_sys(_escape(run_modelcalls_command(arg)))
-
-        elif cmd in ("/who", "/agents"):
-            from agent import coord as _coord
-            _wd = self._server._agent.config.tools.working_dir
-            self._write_sys(_escape(_coord.summary(_wd)))
-
         elif cmd == "/reset":
             self._server.reset_messages()
             self._write_sys(f"[{t.text_dim}]Conversation history cleared.[/{t.text_dim}]")
-
-        elif cmd == "/tools":
-            from agent.tools import get_schemas
-            names = [s["function"]["name"] for s in get_schemas()]
-            self._write_sys("Tools: " + "  ".join(names))
 
         elif cmd in ("/heal", "/introspect", "/diagnose"):
             from agent.core.self_heal import heal_request, summary_line, format_evidence
@@ -305,63 +279,7 @@ class SlashHandlerMixin:
                 # in this session, so the diagnosis lands in the transcript.
                 self._server.submit_external_prompt(prompt, source="heal")
 
-        elif cmd == "/skills":
-            from agent.skills import run_skills_command
-            self._write_sys(_escape(run_skills_command(self._server._agent.config, arg)))
-
-        elif cmd in ("/commands", "/cmds"):
-            from agent.project_commands import list_commands_text
-            self._write_sys(_escape(list_commands_text(self._server._agent.config)))
-
-        elif cmd in ("/checkpoint", "/cp"):
-            from agent.core.checkpoint import run_checkpoint_command
-            self._write_sys(_escape(run_checkpoint_command(arg)))
-
-        elif cmd in ("/schedule", "/sched"):
-            from agent.core.scheduler import run_schedule_command
-            self._write_sys(_escape(run_schedule_command(self._server._agent.config, arg)))
-
-        elif cmd == "/watch":
-            from agent.core.scheduler import run_watch_command
-            self._write_sys(_escape(run_watch_command(self._server._agent.config, arg)))
-
-        elif cmd in ("/memory", "/mem"):
-            from agent.memory.overview import run_memory_command
-            _sid = getattr(self._session, "id", "") if self._session else ""
-            _mode = getattr(self._session, "mode", "") if self._session else ""
-            self._write_sys(_escape(run_memory_command(
-                self._server._agent.config, arg, session_id=_sid, mode=_mode)))
-
-        elif cmd == "/mcp":
-            from agent.mcp import run_mcp_command
-            self._write_sys(_escape(run_mcp_command(self._server._agent.config, arg)))
-
-        elif cmd == "/remote":
-            from agent.tools.remote import run_remote_command
-            _cfg = self._server._agent.config
-            self._write_sys(_escape(await asyncio.to_thread(run_remote_command, _cfg, arg)))
-
-        elif cmd == "/sandbox":
-            from agent.security.sandbox_status import run_sandbox_command
-            self._write_sys(_escape(run_sandbox_command(self._server._agent.config, arg)))
-
-        elif cmd == "/classify":
-            from agent.classify import run_classify_command
-            self._write_sys(_escape(run_classify_command(self._server._agent.config, arg)))
-
-        elif cmd == "/tokwatch":
-            from agent.core.token_watch_calib import run_tokwatch_command
-            _sess = getattr(self, "_session", None)
-            for line in run_tokwatch_command(self._server._agent.config, arg,
-                                             _sess.id if _sess is not None else "").splitlines():
-                self._write_sys(_escape(line))
-
-        elif cmd == "/speech":
-            from agent.speech import run_speech_command
-            self._write_sys(_escape(run_speech_command(self._server._agent.config, arg)))
-
         elif cmd in ("/security", "/sec", "/audit"):
-            import asyncio
             from agent.security.secaudit import run_security_command, _security_start_banner
             _cfg = self._server._agent.config
             _parts = arg.strip().split()
@@ -383,18 +301,6 @@ class SlashHandlerMixin:
                 _out = run_security_command(_cfg, arg)
             self._write_sys(_escape(_out))
 
-        elif cmd in ("/credpool", "/creds"):
-            from agent.security.credpool import run_credpool_command
-            self._write_sys(_escape(run_credpool_command(self._server._agent.config, arg)))
-
-        elif cmd in ("/permissions", "/perms"):
-            from agent.security.permissions import run_permissions_command
-            self._write_sys(_escape(run_permissions_command(self._server._agent.config, arg)))
-
-        elif cmd == "/hooks":
-            from agent.security.hook_trust import run_hooks_command
-            self._write_sys(_escape(run_hooks_command(self._server._agent.config, arg)))
-
         elif cmd == "/save":
             if arg.strip():
                 from agent.memory.session import _sanitize_short_name
@@ -403,24 +309,6 @@ class SlashHandlerMixin:
             self._server.save_session(self._session)
             label = self._session.short_name or self._session.id
             self._write_sys(f"[{t.text_dim}]Saved session '{label}'.[/{t.text_dim}]")
-
-        elif cmd in ("/incognito", "/private"):
-            new_mode = "private" if cmd == "/private" else "incognito"
-            cur = getattr(self._session, "mode", "standard") if self._session else "standard"
-            # Toggle off if already in the requested mode.
-            target = "standard" if cur == new_mode else new_mode
-            if self._session is not None:
-                self._session.mode = target
-            try:
-                self._server._agent.set_session_mode(target)
-            except Exception:
-                pass
-            if target == "standard":
-                self._write_sys(f"[{t.text_dim}]Session mode: standard (persistence on).[/{t.text_dim}]")
-            elif target == "incognito":
-                self._write_sys(f"[{t.warning}]Incognito: this session and its notes will NOT be saved.[/{t.warning}]")
-            else:
-                self._write_sys(f"[{t.warning}]Private: no persistence + non-local LLM endpoints will be refused.[/{t.warning}]")
 
         elif cmd == "/vault":
             self._cmd_vault(arg.strip())
@@ -566,65 +454,6 @@ class SlashHandlerMixin:
         elif cmd in ("/analyze-asm", "/asm"):
             await self._run_analyze_asm(arg)
 
-        elif cmd == "/fastweb":
-            ok, msg = self._server.set_fast_web(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd == "/think":
-            ok, msg = self._server.set_think_level(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd in ("/autonomy", "/auto", "/verbose"):
-            ok, msg = self._server.set_autonomy(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd == "/mode":
-            from agent.core.model_mode import run_mode_command
-            msg = run_mode_command(self._server._agent.config, arg)
-            for line in msg.splitlines():
-                self._write_sys(_escape(line))
-
-        elif cmd == "/use":
-            from agent.core.simple_select import run_use_command
-            for line in run_use_command(self._server._agent.config, arg).splitlines():
-                self._write_sys(_escape(line))
-
-        elif cmd == "/effort":
-            from agent.core.model_tier import run_effort_command
-            msg = run_effort_command(self._server._agent.config, arg)
-            for line in msg.splitlines():
-                self._write_sys(_escape(line))
-
-        elif cmd in ("/temperature", "/temp"):
-            ok, msg = self._server.set_temperature(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd == "/notify":
-            ok, msg = self._server.set_notify(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd in ("/max_tokens", "/maxtokens"):
-            ok, msg = self._server.set_max_tokens(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd in ("/maxiter", "/max_iter"):
-            ok, msg = self._server.set_max_iter(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
         elif cmd == "/wrap":
             from agent.ui.prefs import load_prefs, save_prefs
             self._wrap_enabled = not self._wrap_enabled
@@ -683,7 +512,6 @@ class SlashHandlerMixin:
                     self._refresh_token_bar()
 
         elif cmd == "/models":
-            import asyncio
             from agent.ui.slash import _render_models_table, handle_models_toggle
             from rich.console import Console
             from io import StringIO
@@ -715,73 +543,9 @@ class SlashHandlerMixin:
             out = await asyncio.to_thread(_render)
             self._write_sys(out)
 
-        elif cmd == "/plan":
-            ok, msg = self._server.set_plan(arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd == "/plans":
-            from agent.planning import list_plans
-            plans = list_plans()
-            if not plans:
-                self._write_sys(f"[{t.text_dim}]No plans.[/{t.text_dim}]")
-            else:
-                for p in plans:
-                    done, total = p.progress()
-                    self._write_sys(
-                        f"[{t.success}]{p.id}[/{t.success}] "
-                        f"[dim]({p.status}, {done}/{total})[/dim] {p.goal[:80]}"
-                    )
-
-        elif cmd in ("/abort-plan", "/pause-plan", "/stash-plan"):
-            sub_map = {
-                "/abort-plan": "abort",
-                "/pause-plan": "pause",
-                "/stash-plan": "stash",
-            }
-            ok, msg = self._server.set_plan(sub_map[cmd])
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
         elif cmd in ("/quit", "/exit", "/q!"):
             self.action_quit()
             return
-
-        elif cmd in ("/unlimited", "/nomax"):
-            enabled = not self._server.is_unlimited_mode()
-            self._server.set_unlimited_mode(enabled)
-            if enabled:
-                self._write_sys(f"[{t.success}]Unlimited iterations ON — Ctrl+C to stop after current iteration.[/{t.success}]")
-            else:
-                limit = getattr(self._server._agent.config.llm, "max_iterations", 10)
-                self._write_sys(f"[{t.text_dim}]Unlimited iterations OFF — limit restored to {limit}.[/{t.text_dim}]")
-
-        elif cmd == "/idea":
-            from agent.ui.slash_ideas import _apply_idea
-            ok, msg = _apply_idea(self._server._agent, arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd == "/ideas":
-            from agent.ui.slash_ideas import _apply_ideas
-            ok, msg = _apply_ideas(self._server._agent, arg)
-            color = t.success if ok else t.warning
-            for line in msg.splitlines():
-                self._write_sys(f"[{color}]{line}[/{color}]")
-
-        elif cmd == "/recoveries":
-            from agent.planning import recovery
-            recs = recovery.scan_pending()
-            if not recs:
-                self._write_sys(f"[{t.text_dim}]No pending crash recoveries.[/{t.text_dim}]")
-            else:
-                for r in recs:
-                    self._write_sys(
-                        f"[{t.warning}]{r.session_id}[/{t.warning}] [dim]{r.exception}[/dim]"
-                    )
 
         elif cmd == "/resummarize":
             if not self._session:
@@ -815,11 +579,11 @@ class SlashHandlerMixin:
         t = self._t
         self._server.set_messages(loaded_msgs)
         self._session = loaded_session
-        try:
-            self._server._agent.session = loaded_session
-            self._server._agent.set_session_mode(getattr(loaded_session, "mode", "standard"))
-        except Exception:
-            pass
+        from agent.ui.slash_shared import adopt_session_mode
+        self._server._agent.session = loaded_session
+        note = adopt_session_mode(self._server._agent, loaded_session)
+        if note:
+            self._write_sys(f"[{t.warning}]{_escape(note)}[/{t.warning}]")
         label = loaded_session.name or loaded_session.short_name or loaded_session.id
         self._refresh_token_bar()
         self._reload_qa_views()
@@ -864,7 +628,8 @@ class SlashHandlerMixin:
             return
 
         if cur == "vault":
-            self._set_session_mode("standard")
+            if not self._set_session_mode("standard"):
+                return
             vault.lock()
             self._write_sys(f"[{t.text_dim}]Session mode: standard (persistence in "
                             f"the clear).[/{t.text_dim}]")
@@ -884,7 +649,8 @@ class SlashHandlerMixin:
                 vault.set_mode(cur)
                 self._write_sys(f"[{t.error}]Vault: {exc}[/{t.error}]")
                 return
-            self._set_session_mode("vault")
+            if not self._set_session_mode("vault"):
+                return
             self._write_sys(
                 f"[{t.warning}]Vault: session, logs, Q/A and facts are written "
                 f"encrypted (AES-256-GCM) from here on. Files written earlier this "
@@ -899,14 +665,13 @@ class SlashHandlerMixin:
         except Exception as exc:
             self._write_sys(f"[{t.error}]Vault prompt failed: {exc}[/{t.error}]")
 
-    def _set_session_mode(self, target: str) -> None:
-        """Point both the session record and the agent at *target*."""
-        if self._session is not None:
-            self._session.mode = target
-        try:
-            self._server._agent.set_session_mode(target)
-        except Exception:
-            pass
+    def _set_session_mode(self, target: str) -> bool:
+        """Point the agent and the session record at *target*; say so if it failed."""
+        from agent.ui.slash_shared import switch_session_mode
+        ok, msg = switch_session_mode(self._server._agent, self._session, target)
+        if not ok:
+            self._write_sys(f"[{self._t.error}]{_escape(msg)}[/{self._t.error}]")
+        return ok
 
     def _open_session_picker(self, initial_query: str = "") -> None:
         """Push the live session search/picker modal and load the chosen one."""

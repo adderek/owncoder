@@ -1200,6 +1200,15 @@ class _HttpUI:
                 self.server.save_session(self.session)
             except Exception:
                 logger.exception("http ui: save before switch failed")
+        # The gate before anything of the loaded session is written, as in a
+        # new session. A leftover "private" here dropped its turns silently.
+        agent_ = getattr(self.server, "_agent", None)
+        if agent_ is not None:
+            from agent.ui.slash_shared import adopt_session_mode
+            note = adopt_session_mode(agent_, session)
+            if note:
+                self.bus.publish({"type": "sys", "text": note})
+                self.bus.publish({"type": "mode", "mode": self.session_mode()})
         self.server.set_messages(messages)
         self.server.set_session_id(session.id)
         self.session = session
@@ -3602,7 +3611,7 @@ def _publish_usage(server, pub, cost_before: float = 0.0) -> None:
 
 # Commands below need the in-process agent (config, ideas, session mode);
 # remote/protocol-only servers can't serve them.
-_NEEDS_LOCAL = "not supported by this server (needs a local in-process agent)"
+from agent.ui.slash_shared import NEEDS_LOCAL as _NEEDS_LOCAL  # noqa: E402
 
 
 def _rank_paths(paths: list[str], query: str, limit: int) -> list[str]:
@@ -3665,7 +3674,7 @@ def _configure_tool_summary(server) -> None:
 # answers them with an explanation — they just have no business being offered
 # as completions here.
 _TERMINAL_ONLY = frozenset({
-    "/a", "/q", "/sparse", "/wrap", "/round-summary", "/speech", "/exec",
+    "/a", "/q", "/sparse", "/wrap", "/round-summary", "/exec",
     "/apply", "/quit",
 })
 
@@ -3801,6 +3810,27 @@ async def _run_analyze_asm(ui: "_HttpUI", cfg, arg: str, pub) -> None:
         pub({"type": "sys", "text": result.get("message", str(result))})
 
 
+def _after_shared_slash(ui: _HttpUI, cmd: str, arg: str, ok, msg: str, pub) -> None:
+    """What the page itself has to follow up on after a shared command."""
+    if ok is False:
+        return
+    if cmd in ("/memory", "/mem"):
+        # The text answer lands in the transcript for the record; the
+        # browser also opens the browser view, which is what was wanted.
+        pub({"type": "openview", "view": "memory"})
+    elif cmd in ("/incognito", "/private"):
+        pub({"type": "mode", "mode": ui.session_mode()})
+    elif cmd == "/mode":
+        if arg.strip() and not msg.startswith("unknown"):
+            ui.publish_mode_pick(chosen=True)
+    elif cmd == "/use":
+        # `/use local|cloud` (or an alias) is a work-mode pick; `auto` is not.
+        from agent.core.simple_select import _ALIASES
+        toks = arg.lower().replace("=", " ").split()
+        picked = any(_ALIASES.get(t, t) in ("local", "cloud") for t in toks)
+        ui.publish_mode_pick(chosen=True if picked and not msg.startswith("unknown") else None)
+
+
 async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
     server = ui.server
 
@@ -3814,6 +3844,14 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
     def _apply(setter) -> None:
         ok, msg = setter(arg)
         pub({"type": "sys", "error": not ok, "text": msg})
+
+    from agent.ui.slash_shared import SHARED, SlashContext, run_shared_async
+    if cmd in SHARED:
+        ctx = SlashContext(server, _agent_of(server), ui.session)
+        ok, msg = await run_shared_async(cmd, ctx, arg)
+        pub({"type": "sys", "error": ok is False, "text": msg})
+        _after_shared_slash(ui, cmd, arg, ok, msg, pub)
+        return
 
     if cmd in ("/help", "/?"):
         pub({"type": "sys", "text":
@@ -3848,7 +3886,7 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
              "  /idea /ideas               /recoveries      /resummarize [--force]\n"
              "  /security scan|report|…    /credpool list|status|…\n"
              "  /analyze-asm <file> assembly analysis; on|off|stop\n"
-             "terminal-only: /a /q /sparse /wrap /round-summary /speech /exec /apply /quit\n"
+             "terminal-only: /a /q /sparse /wrap /round-summary /exec /apply /quit\n"
              "Anything else is sent to the agent."})
     elif cmd == "/tokens":
         info = server.get_llm_info()
@@ -3866,33 +3904,8 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
     elif cmd == "/stop":
         server.stop_after_iteration()
         pub({"type": "sys", "text": "stopping after current iteration…"})
-    elif cmd == "/fastweb":
-        _apply(server.set_fast_web)
-    elif cmd == "/think":
-        _apply(server.set_think_level)
-    elif cmd in ("/autonomy", "/auto", "/verbose"):
-        _apply(server.set_autonomy)
-    elif cmd in ("/temp", "/temperature"):
-        _apply(server.set_temperature)
-    elif cmd in ("/maxtokens", "/max_tokens"):
-        _apply(server.set_max_tokens)
-    elif cmd in ("/maxiter", "/max_iter"):
-        _apply(server.set_max_iter)
     elif cmd == "/model":
         _apply(server.set_model)
-    elif cmd in ("/unlimited", "/nomax"):
-        enabled = arg.strip().lower() not in ("off", "no", "false", "0")
-        server.set_unlimited_mode(enabled)
-        pub({"type": "sys", "text": f"unlimited iterations: {'on' if enabled else 'off'}"})
-    elif cmd == "/goal":
-        if arg:
-            server.set_goal(None if arg.strip().lower() in ("off", "none", "clear") else arg)
-        goal = server.get_goal()
-        pub({"type": "sys", "text": f"goal: {goal}" if goal else "no goal set"})
-    elif cmd in ("/bg", "/background"):
-        from agent.ui.slash import _apply_bg
-        ok, msg = _apply_bg(arg)
-        pub({"type": "sys", "error": not ok, "text": msg})
     elif cmd == "/loop":
         from agent.core.prompt_loop import parse_loop_args
         action, params = parse_loop_args(arg)
@@ -3930,9 +3943,6 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
             "  ".join(f"{k}={v}" for k, v in r.items()) for r in rows
         ) or "no context data"
         pub({"type": "sys", "text": text})
-    elif cmd in ("/modelcalls", "/mc"):
-        from agent.metrics.model_calls import run_modelcalls_command
-        pub({"type": "sys", "text": run_modelcalls_command(arg)})
     elif cmd == "/models":
         parts = arg.split()
         if parts and parts[0] == "reload":
@@ -3964,16 +3974,6 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
         lines.append("(/models enable|disable <entry> — toggle; add -save (e.g. disable-save) to persist; models panel in Details drawer)")
         lines.append("(/models reload — re-read [models] from config; 'reload project' also reads repo config layers)")
         pub({"type": "sys", "text": "\n".join(lines)})
-    elif cmd == "/mode":
-        setter = getattr(server, "set_model_mode", None)
-        if setter is None:
-            pub({"type": "sys", "error": True,
-                 "text": "model-mode not supported by this server"})
-        else:
-            ok, msg = setter(arg)
-            pub({"type": "sys", "error": not ok, "text": msg})
-            if ok and arg.strip() and not msg.startswith("unknown"):
-                ui.publish_mode_pick(chosen=True)
     elif cmd in ("/output", "/out"):
         scope = arg.strip().lower() or "session"
         if scope not in ("session", "last"):
@@ -3988,29 +3988,7 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
                 lines.append(f"  {seg['label']:<10} {seg['tokens']:>7,}  ({pct:5.1f}%)")
             lines.append(f"  {'total':<10} {total:>7,}")
             pub({"type": "sys", "text": "\n".join(lines)})
-    elif cmd in ("/perf", "/timing"):
-        from agent.metrics.turn_metrics import run_perf_command, run_perf_all_command
-        if arg.strip().lower() == "all":
-            pub({"type": "sys", "text": run_perf_all_command()})
-        else:
-            agent_ = getattr(server, "_agent", None)
-            side_log = getattr(agent_, "_side_log", None) if agent_ is not None else None
-            pub({"type": "sys",
-                 "text": run_perf_command(
-                     getattr(side_log, "session_dir", None),
-                     getattr(agent_, "_model_entry_name", None))})
-    elif cmd in ("/who", "/agents"):
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent import coord
-            pub({"type": "sys", "text": coord.summary(cfg.tools.working_dir)})
-    elif cmd == "/tools":
-        from agent.tools import get_schemas
-        names = [s["function"]["name"] for s in get_schemas()]
-        pub({"type": "sys", "text": "tools: " + "  ".join(names)})
-    elif cmd == "/heal":
+    elif cmd in ("/heal", "/introspect", "/diagnose"):
         # "why" shows the evidence without spending a turn on it.
         if arg.strip().lower() in ("why", "show", "status"):
             info = ui.heal_info()
@@ -4020,23 +3998,6 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
             res = ui.heal_action({"focus": arg})
             pub({"type": "sys", "error": not res.get("ok"),
                  "text": res.get("summary") or res.get("msg") or ""})
-    elif cmd == "/skills":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.skills import run_skills_command
-            pub({"type": "sys", "text": run_skills_command(cfg, arg)})
-    elif cmd in ("/commands", "/cmds"):
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.project_commands import list_commands_text
-            pub({"type": "sys", "text": list_commands_text(cfg)})
-    elif cmd in ("/checkpoint", "/cp"):
-        from agent.core.checkpoint import run_checkpoint_command
-        pub({"type": "sys", "text": run_checkpoint_command(arg)})
     elif cmd == "/undo":
         from agent.tools.files import undo_file, undo_candidates
         target = arg.strip()
@@ -4049,133 +4010,6 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
             r = undo_file(target)
             pub({"type": "sys", "error": "error" in r,
                  "text": r.get("error") or f"restored {target}"})
-    elif cmd in ("/schedule", "/sched"):
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.core.scheduler import run_schedule_command
-            pub({"type": "sys", "text": run_schedule_command(cfg, arg)})
-    elif cmd == "/watch":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.core.scheduler import run_watch_command
-            pub({"type": "sys", "text": run_watch_command(cfg, arg)})
-    elif cmd in ("/memory", "/mem"):
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.memory.overview import run_memory_command
-            sid = ui.session.id if ui.session else ""
-            pub({"type": "sys", "text": await asyncio.to_thread(
-                run_memory_command, cfg, arg, sid, ui.session_mode())})
-            # The text answer lands in the transcript for the record; the
-            # browser also opens the browser view, which is what was wanted.
-            pub({"type": "openview", "view": "memory"})
-    elif cmd == "/mcp":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.mcp import run_mcp_command
-            pub({"type": "sys", "text": await asyncio.to_thread(run_mcp_command, cfg, arg)})
-    elif cmd == "/remote":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.tools.remote import run_remote_command
-            pub({"type": "sys", "text": await asyncio.to_thread(run_remote_command, cfg, arg)})
-    elif cmd == "/sandbox":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.security.sandbox_status import run_sandbox_command
-            pub({"type": "sys", "text": await asyncio.to_thread(run_sandbox_command, cfg, arg)})
-    elif cmd in ("/credpool", "/creds"):
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.security.credpool import run_credpool_command
-            pub({"type": "sys",
-                 "text": await asyncio.to_thread(run_credpool_command, cfg, arg)})
-
-    elif cmd in ("/permissions", "/perms"):
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.security.permissions import run_permissions_command
-            pub({"type": "sys",
-                 "text": await asyncio.to_thread(run_permissions_command, cfg, arg)})
-    elif cmd == "/classify":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.classify import run_classify_command
-            pub({"type": "sys",
-                 "text": await asyncio.to_thread(run_classify_command, cfg, arg)})
-    elif cmd == "/tokwatch":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.core.token_watch_calib import run_tokwatch_command
-            pub({"type": "sys",
-                 "text": await asyncio.to_thread(
-                     run_tokwatch_command, cfg, arg,
-                     ui.session.id if ui.session is not None else "")})
-    elif cmd == "/hooks":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.security.hook_trust import run_hooks_command
-            pub({"type": "sys",
-                 "text": await asyncio.to_thread(run_hooks_command, cfg, arg)})
-    elif cmd == "/notify":
-        _apply(server.set_notify)
-    elif cmd == "/effort":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.core.model_tier import run_effort_command
-            pub({"type": "sys", "text": run_effort_command(cfg, arg)})
-    elif cmd == "/use":
-        cfg = _agent_config(server)
-        if cfg is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.core import simple_select
-            text = await asyncio.to_thread(simple_select.run_use_command, cfg, arg)
-            pub({"type": "sys", "text": text})
-            # `/use local|cloud` (or an alias) is a work-mode pick; `auto` is not.
-            toks = arg.lower().replace("=", " ").split()
-            picked = any(simple_select._ALIASES.get(t, t) in ("local", "cloud") for t in toks)
-            ui.publish_mode_pick(chosen=True if picked and not text.startswith("unknown") else None)
-    elif cmd == "/plan":
-        _apply(server.set_plan)
-    elif cmd == "/plans":
-        from agent.planning import list_plans
-        plans = list_plans()
-        if not plans:
-            pub({"type": "sys", "text": "no plans"})
-        else:
-            lines = []
-            for p in plans:
-                done, total = p.progress()
-                lines.append(f"{p.id} ({p.status}, {done}/{total}) {p.goal[:80]}")
-            pub({"type": "sys", "text": "\n".join(lines)})
-    elif cmd in ("/abort-plan", "/pause-plan", "/stash-plan"):
-        ok, msg = server.set_plan(cmd.split("-")[0].lstrip("/"))
-        pub({"type": "sys", "error": not ok, "text": msg})
     elif cmd == "/save":
         if ui.session is None:
             pub({"type": "sys", "error": True, "text": "no active session"})
@@ -4272,23 +4106,6 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
         target = arg.strip() or f"{label}.md"
         Path(target).write_text("\n---\n".join(lines), encoding="utf-8")
         pub({"type": "sys", "text": f"exported to {target} ({len(lines)} turns)"})
-    elif cmd in ("/incognito", "/private"):
-        agent_ = getattr(server, "_agent", None)
-        if agent_ is None or ui.session is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            new_mode = "private" if cmd == "/private" else "incognito"
-            cur = getattr(ui.session, "mode", "standard")
-            target = "standard" if cur == new_mode else new_mode
-            ui.session.mode = target
-            agent_.set_session_mode(target)
-            desc = {
-                "standard": "session mode: standard (persistence on)",
-                "incognito": "incognito: this session and its notes will NOT be saved",
-                "private": "private: no persistence + non-local LLM endpoints refused",
-            }[target]
-            pub({"type": "sys", "text": desc})
-            pub({"type": "mode", "mode": target})
     elif cmd == "/vault":
         # No passphrase prompt over HTTP: it would travel the browser channel
         # and land in the transcript. Vault mode is entered where the terminal
@@ -4303,28 +4120,6 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
             pub({"type": "sys", "text": _vault.describe() + "\n"
                  "Start the agent with --vault (or use /vault in the terminal UI) "
                  "to enter vault mode; the passphrase is never entered in the browser."})
-    elif cmd == "/idea":
-        agent_ = getattr(server, "_agent", None)
-        if agent_ is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.ui.slash_ideas import _apply_idea
-            ok, msg = _apply_idea(agent_, arg)
-            pub({"type": "sys", "error": not ok, "text": msg})
-    elif cmd == "/ideas":
-        agent_ = getattr(server, "_agent", None)
-        if agent_ is None:
-            pub({"type": "sys", "error": True, "text": _NEEDS_LOCAL})
-        else:
-            from agent.ui.slash_ideas import _apply_ideas
-            ok, msg = _apply_ideas(agent_, arg)
-            pub({"type": "sys", "error": not ok, "text": msg})
-    elif cmd == "/recoveries":
-        from agent.planning import recovery
-        recs = recovery.scan_pending()
-        pub({"type": "sys",
-             "text": "\n".join(f"{r.session_id}  {r.exception}" for r in recs)
-                     or "no pending crash recoveries"})
     elif cmd == "/resummarize":
         cfg = _agent_config(server)
         if cfg is None or ui.session is None:
@@ -4368,7 +4163,7 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
         else:
             await _run_analyze_asm(ui, cfg, arg, pub)
     elif cmd in ("/a", "/q", "/sparse", "/wrap", "/round-summary", "/summary",
-                 "/speech", "/exec", "/apply",
+                 "/exec", "/apply",
                  "/quit", "/exit", "/q!"):
         pub({"type": "sys", "error": True,
              "text": f"{cmd} is terminal-only — use the terminal UI for it"})
@@ -4499,7 +4294,7 @@ async def http_loop(agent: "Agent", session=None, server: "UIServerProtocol | No
         console.print(f"[dim]Self-signed certificate — the browser warns once; accept it if the "
                       f"fingerprint matches:[/dim]\n[dim]SHA-256 {tls_fp}[/dim]")
     if host in ("0.0.0.0", ""):
-        console.print(f"[yellow]Listening on all interfaces — reachable on your LAN.[/yellow]")
+        console.print("[yellow]Listening on all interfaces — reachable on your LAN.[/yellow]")
         if scheme == "http":
             console.print("[yellow]Plain HTTP: the token and your prompts cross the LAN unencrypted "
                           "([ui] http_tls_auto = \"lan\" needs the 'cryptography' package).[/yellow]")

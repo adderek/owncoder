@@ -86,7 +86,6 @@ def _build_textual_app(agent: "Agent", session=None, server=None):
     OutputBreakdownBar = _w.OutputBreakdownBar
     ConversationView = _w.ConversationView
     SysView = _w.SysView
-    JumpToTurn = _w.JumpToTurn
     _QALineTrackingMixin = _w._QALineTrackingMixin
     QView = _w.QView
     AView = _w.AView
@@ -100,7 +99,6 @@ def _build_textual_app(agent: "Agent", session=None, server=None):
     HintBar = _w.HintBar
     CompletionBar = _w.CompletionBar
     PathsView = _w.PathsView
-    PathGrantRow = _w.PathGrantRow
     PromptInput = _w.PromptInput
     ToolCallEvent = _w.ToolCallEvent
     ToolResultEvent = _w.ToolResultEvent

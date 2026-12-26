@@ -16,6 +16,14 @@ from agent.ui.colors import _hex_to_ansi, readline_prompt
 logger = logging.getLogger(__name__)
 
 
+#: Commands of the shared table this loop has no handler for: tabs and modals
+#: it does not have, or a turn it would have to start from here.
+_FULLSCREEN_ONLY = frozenset({
+    "/a", "/q", "/sparse", "/wrap", "/round-summary", "/summary", "/paths", "/vault",
+    "/output", "/out", "/resummarize", "/heal", "/introspect", "/diagnose",
+})
+
+
 def _find_loop_guard_stop(messages: list[dict]) -> str | None:
     """Return the loop-guard stop note from the last assistant message, or None."""
     for m in reversed(messages):
@@ -237,10 +245,11 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
         if loop_feed is not None:
             user_input = loop_feed
             loop_feed = None
-            console.print(
-                f"[{t.text_dim}]↻ loop iteration {p_loop.done + 1}: "
-                f"{user_input[:80]}[/{t.text_dim}]"
-            )
+            if p_loop.active:
+                console.print(
+                    f"[{t.text_dim}]↻ loop iteration {p_loop.done + 1}: "
+                    f"{user_input[:80]}[/{t.text_dim}]"
+                )
         else:
             try:
                 user_input = input(prompt_esc).strip()
@@ -288,7 +297,18 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
             cmd = parts[0].lower()
             arg = parts[1] if len(parts) > 1 else ""
 
-            if cmd == "/help":
+            from agent.ui.slash_shared import (
+                SHARED, SlashContext, adopt_session_mode, run_shared_async)
+            if cmd in SHARED:
+                ok, msg = await run_shared_async(cmd, SlashContext(server, agent, session), arg)
+                if ok is None:
+                    console.print(msg, markup=False)
+                else:
+                    for line in msg.splitlines():
+                        console.print(f"[{'green' if ok else 'yellow'}]{line}[/]")
+                continue
+
+            if cmd in ("/help", "/?"):
                 console.print(_make_help_text(t))
 
             elif cmd == "/tokens":
@@ -342,10 +362,10 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
                     else:
                         server.set_messages(loaded_msgs)
                         session = loaded_session
-                        try:
-                            agent.session = session
-                        except Exception:
-                            pass
+                        agent.session = session
+                        _mode_note = adopt_session_mode(agent, session)
+                        if _mode_note:
+                            console.print(_mode_note, markup=False)
                         label = session.short_name or session.id
                         console.print(
                             f"[dim]Loaded session '{label}' ({len(loaded_msgs)} messages).[/dim]"
@@ -434,92 +454,12 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
                         else:
                             server.set_messages(loaded_msgs)
                             session = loaded_session
-                            try:
-                                agent.session = session
-                            except Exception:
-                                pass
+                            agent.session = session
+                            _mode_note = adopt_session_mode(agent, session)
+                            if _mode_note:
+                                console.print(_mode_note, markup=False)
                             label = session.name or session.short_name or session.id
                             console.print(f"[dim]Loaded session '{label}' ({len(loaded_msgs)} messages).[/dim]")
-
-            elif cmd == "/tools":
-                from agent.tools import get_schemas
-
-                for schema in get_schemas():
-                    fn = schema["function"]
-                    console.print(
-                        f"  [cyan]{fn['name']}[/cyan]  [dim]{fn.get('description', '')[:60]}[/dim]"
-                    )
-
-            elif cmd == "/skills":
-                from agent.skills import run_skills_command
-                console.print(run_skills_command(agent.config, arg))
-
-            elif cmd in ("/commands", "/cmds"):
-                from agent.project_commands import list_commands_text
-                console.print(list_commands_text(agent.config))
-
-            elif cmd in ("/checkpoint", "/cp"):
-                from agent.core.checkpoint import run_checkpoint_command
-                console.print(run_checkpoint_command(arg))
-
-            elif cmd in ("/schedule", "/sched"):
-                from agent.core.scheduler import run_schedule_command
-                console.print(run_schedule_command(agent.config, arg))
-
-            elif cmd == "/watch":
-                from agent.core.scheduler import run_watch_command
-                console.print(run_watch_command(agent.config, arg))
-
-            elif cmd in ("/memory", "/mem"):
-                from agent.memory.overview import run_memory_command
-                console.print(run_memory_command(
-                    agent.config, arg,
-                    session_id=getattr(session, "id", "") if session else "",
-                    mode=getattr(session, "mode", "") if session else ""))
-
-            elif cmd == "/mcp":
-                from agent.mcp import run_mcp_command
-                console.print(run_mcp_command(agent.config, arg))
-
-            elif cmd == "/remote":
-                from agent.tools.remote import run_remote_command
-                console.print(run_remote_command(agent.config, arg), markup=False)
-
-            elif cmd == "/sandbox":
-                from agent.security.sandbox_status import run_sandbox_command
-                console.print(run_sandbox_command(agent.config, arg), markup=False)
-
-            elif cmd == "/classify":
-                from agent.classify import run_classify_command
-                console.print(run_classify_command(agent.config, arg), markup=False)
-
-            elif cmd == "/tokwatch":
-                from agent.core.token_watch_calib import run_tokwatch_command
-                console.print(run_tokwatch_command(agent.config, arg,
-                                                   session.id if session is not None else ""),
-                              markup=False)
-
-            elif cmd == "/speech":
-                from agent.speech import run_speech_command
-                console.print(run_speech_command(agent.config, arg))
-
-            elif cmd in ("/perf", "/timing"):
-                from agent.metrics.turn_metrics import run_perf_command, run_perf_all_command
-                if arg.strip().lower() == "all":
-                    console.print(run_perf_all_command())
-                else:
-                    _sl = getattr(agent, "_side_log", None)
-                    _dir = getattr(_sl, "session_dir", None) if _sl is not None else None
-                    console.print(run_perf_command(
-                        _dir, getattr(agent, "_model_entry_name", None)))
-
-            elif cmd in ("/modelcalls", "/mc"):
-                from agent.metrics.model_calls import run_modelcalls_command
-                console.print(run_modelcalls_command(arg))
-
-            elif cmd in ("/who", "/agents"):
-                from agent import coord as _coord
-                console.print(_coord.summary(agent.config.tools.working_dir))
 
             elif cmd in ("/security", "/sec", "/audit"):
                 from agent.security.secaudit import run_security_command, _security_start_banner
@@ -535,18 +475,6 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
                         lambda m: console.print(f"[dim]{m}[/dim]")))
                 else:
                     console.print(run_security_command(agent.config, arg))
-
-            elif cmd in ("/credpool", "/creds"):
-                from agent.security.credpool import run_credpool_command
-                console.print(run_credpool_command(agent.config, arg))
-
-            elif cmd in ("/permissions", "/perms"):
-                from agent.security.permissions import run_permissions_command
-                console.print(run_permissions_command(agent.config, arg))
-
-            elif cmd == "/hooks":
-                from agent.security.hook_trust import run_hooks_command
-                console.print(run_hooks_command(agent.config, arg))
 
             elif cmd == "/models":
                 from agent.ui.slash import _render_models_table, handle_models_toggle
@@ -700,7 +628,7 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
                 Path(target).write_text(md_text, encoding="utf-8")
                 console.print(f"[dim]Exported to {target} ({len(lines)} turns).[/dim]")
 
-            elif cmd == "/analyze-asm":
+            elif cmd in ("/analyze-asm", "/asm"):
                 from agent.tools.analyze_asm import (
                     analyze_asm, get_interrupt_flag, parse_asm_args)
 
@@ -730,42 +658,6 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
                     except Exception as e:
                         console.print(f"[red]analyze-asm error: {e}[/red]")
 
-            elif cmd == "/fastweb":
-                ok, msg = server.set_fast_web(arg)
-                console.print(f"[{'green' if ok else 'yellow'}]{msg}[/]")
-
-            elif cmd == "/think":
-                ok, msg = server.set_think_level(arg)
-                console.print(f"[{'green' if ok else 'yellow'}]{msg}[/]")
-
-            elif cmd in ("/autonomy", "/auto", "/verbose"):
-                ok, msg = server.set_autonomy(arg)
-                console.print(f"[{'green' if ok else 'yellow'}]{msg}[/]")
-
-            elif cmd == "/mode":
-                from agent.core.model_mode import run_mode_command
-                console.print(run_mode_command(agent.config, arg))
-
-            elif cmd == "/use":
-                from agent.core.simple_select import run_use_command
-                console.print(run_use_command(agent.config, arg), markup=False)
-
-            elif cmd == "/effort":
-                from agent.core.model_tier import run_effort_command
-                console.print(run_effort_command(agent.config, arg))
-
-            elif cmd in ("/temperature", "/temp"):
-                ok, msg = server.set_temperature(arg)
-                console.print(f"[{'green' if ok else 'yellow'}]{msg}[/]")
-
-            elif cmd == "/notify":
-                ok, msg = server.set_notify(arg)
-                console.print(f"[{'green' if ok else 'yellow'}]{msg}[/]")
-
-            elif cmd in ("/max_tokens", "/maxtokens"):
-                ok, msg = server.set_max_tokens(arg)
-                console.print(f"[{'green' if ok else 'yellow'}]{msg}[/]")
-
             elif cmd == "/model":
                 ok, msg = server.set_model(arg)
                 for line in msg.splitlines():
@@ -773,12 +665,6 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
 
             elif cmd in ("/context", "/ctx", "/legend"):
                 console.print(_render_context_report(server, t))
-
-            elif cmd in ("/bg", "/background"):
-                from agent.ui.slash import _apply_bg
-                ok, msg = _apply_bg(arg)
-                for line in msg.splitlines():
-                    console.print(f"[{'green' if ok else 'yellow'}]{line}[/]")
 
             elif cmd == "/loop":
                 from agent.core.prompt_loop import parse_loop_args
@@ -804,27 +690,16 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
                         f"/loop stop to end.[/green]")
                     loop_feed = p_loop.prompt
 
-            elif cmd == "/goal":
-                from agent.ui.slash import _apply_goal
-                ok, msg = _apply_goal(server._agent, arg)
-                for line in msg.splitlines():
-                    console.print(f"[{'green' if ok else 'yellow'}]{line}[/]")
-
-            elif cmd == "/idea":
-                from agent.ui.slash_ideas import _apply_idea
-                ok, msg = _apply_idea(agent, arg)
-                for line in msg.splitlines():
-                    console.print(f"[{'green' if ok else 'yellow'}]{line}[/]")
-
-            elif cmd == "/ideas":
-                from agent.ui.slash_ideas import _apply_ideas
-                ok, msg = _apply_ideas(agent, arg)
-                for line in msg.splitlines():
-                    console.print(f"[{'green' if ok else 'yellow'}]{line}[/]")
-
             elif cmd in ("/quit", "/exit", "/q!"):
                 console.print(f"[{t.text_dim}]Bye.[/{t.text_dim}]")
                 return
+
+            elif cmd in ("/continue", "/c"):
+                loop_feed = "continue"
+
+            elif cmd in _FULLSCREEN_ONLY:
+                console.print(f"[yellow]{cmd} works in the full-screen terminal UI and in "
+                              f"the browser, not in the plain terminal mode.[/yellow]")
 
             else:
                 console.print(
@@ -955,7 +830,7 @@ async def simple_loop(agent: "Agent", session=None, server: "UIServerProtocol | 
                 if streaming_tokens:
                     console.print()
                     streaming_tokens.clear()
-                sys.stdout.write(f"\033[2m  ◦ ")
+                sys.stdout.write("\033[2m  ◦ ")
                 reasoning_active[0] = True
             sys.stdout.write(tok)
             sys.stdout.flush()

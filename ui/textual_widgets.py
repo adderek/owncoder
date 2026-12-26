@@ -629,9 +629,6 @@ def build_widget_classes(t) -> SimpleNamespace:
 
     _MODEL_STATUS_ROLES = [("llm", "main"), ("emb", "emb"), ("sum", "sum"), ("sec", "sec"), ("name", "name")]
 
-    class ModelConfigScreen:
-        pass  # defined below after ModalScreen import
-
     from textual.screen import ModalScreen
     from textual.widgets import Button
     from textual.containers import Vertical
@@ -679,9 +676,9 @@ def build_widget_classes(t) -> SimpleNamespace:
                 cfg = self._configs.get(role, {})
                 avail = cfg.get("available")
                 if avail is True:
-                    badge = f"  [rgb(56,142,60)]● online[/]"
+                    badge = "  [rgb(56,142,60)]● online[/]"
                 elif avail is False:
-                    badge = f"  [rgb(198,40,40)]● OFFLINE — model not on endpoint[/]"
+                    badge = "  [rgb(198,40,40)]● OFFLINE — model not on endpoint[/]"
                 else:
                     badge = ""  # not probed / unknown
                 lines.append(f"[bold]{heading}[/bold]{badge}")
@@ -694,7 +691,7 @@ def build_widget_classes(t) -> SimpleNamespace:
 
         def compose(self):
             from textual.containers import Vertical, ScrollableContainer
-            from textual.widgets import Button, Static
+            from textual.widgets import Static
             with Vertical(id="model-config-dialog"):
                 with ScrollableContainer(id="model-config-body"):
                     yield Static(self._build_body(), id="model-config-body-text", markup=True)
@@ -1111,7 +1108,7 @@ def build_widget_classes(t) -> SimpleNamespace:
 
         def compose(self):
             from textual.containers import Vertical
-            from textual.widgets import Button, Static
+            from textual.widgets import Static
             with Vertical(id="workers-dialog"):
                 yield Static("", id="workers-body", markup=True)
                 yield Button("Close  [ESC]", id="workers-close")
@@ -1204,9 +1201,8 @@ def build_widget_classes(t) -> SimpleNamespace:
 
         def compose(self):
             from textual.containers import Vertical, ScrollableContainer
-            from textual.widgets import Button, Static
+            from textual.widgets import Static
             from rich.markdown import Markdown as _Md
-            from agent.ui.render import _delatex
 
             q_content = self._q_data.get("content", "") or ""
             a_content = self._a_data.get("content", "") or ""
@@ -1384,7 +1380,7 @@ def build_widget_classes(t) -> SimpleNamespace:
         def compose(self):
             import json as _json
             from textual.containers import Vertical, ScrollableContainer
-            from textual.widgets import Button, Static
+            from textual.widgets import Static
             from rich.markup import escape as _esc
 
             records = self._load_records()
@@ -1494,7 +1490,7 @@ def build_widget_classes(t) -> SimpleNamespace:
 
         def compose(self):
             from textual.containers import Vertical, ScrollableContainer
-            from textual.widgets import Button, Static
+            from textual.widgets import Static
 
             parts = self._load_reasoning()
             with Vertical(id="rsn-detail-dialog"):
@@ -1603,7 +1599,7 @@ def build_widget_classes(t) -> SimpleNamespace:
 
         def compose(self):
             from textual.containers import Vertical, ScrollableContainer
-            from textual.widgets import Button, Static
+            from textual.widgets import Static
             from rich.markup import escape as _esc
 
             path = self._entry.get("path", "")
@@ -1671,7 +1667,7 @@ def build_widget_classes(t) -> SimpleNamespace:
 
         def compose(self):
             from textual.containers import Vertical, ScrollableContainer
-            from textual.widgets import Button, Static
+            from textual.widgets import Static
 
             with Vertical(id="cs-files-dialog"):
                 yield Static(f"[bold]{_escape(self._cs.headline())}[/bold]", markup=True)
@@ -1799,7 +1795,7 @@ def build_widget_classes(t) -> SimpleNamespace:
 
         def compose(self):
             from textual.containers import Vertical, ScrollableContainer
-            from textual.widgets import Button, Static
+            from textual.widgets import Static
 
             n = len(self._calls)
             header = (
@@ -1972,7 +1968,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                             for name, n in sorted(models.items(), key=lambda kv: (-kv[1], kv[0]))
                         ]
                         parts.append(
-                            f"[dim]│[/dim] [rgb(124,77,255)]" + " ".join(mparts) + "[/]")
+                            "[dim]│[/dim] [rgb(124,77,255)]" + " ".join(mparts) + "[/]")
             self.update("  ".join(parts))
 
         def _open_config(self) -> None:

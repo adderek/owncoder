@@ -195,7 +195,8 @@ class TestCentrePaneView:
 class TestWiring:
     def test_every_dispatcher_knows_the_command(self):
         root = Path(__file__).resolve().parents[2] / "ui"
-        for name in ("slash.py", "slash_mixin.py", "readline_loop.py", "http_loop.py"):
+        # slash_shared.py serves all three front ends (test_slash_parity.py).
+        for name in ("slash.py", "slash_shared.py"):
             assert "/memory" in (root / name).read_text(encoding="utf-8"), name
 
 

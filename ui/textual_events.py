@@ -1,10 +1,11 @@
 """Textual Message events for agent UI callbacks."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 
 def build_event_classes() -> "SimpleNamespace":
     """Build Textual Message event classes. Called once inside the app factory."""
-    from types import SimpleNamespace
     from textual.message import Message
 
     class ToolCallEvent(Message):

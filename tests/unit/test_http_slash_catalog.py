@@ -31,7 +31,8 @@ class TestCatalog:
     def test_every_offered_command_is_handled(self):
         """Advertising a command the browser drops on the floor is worse than
         not advertising it."""
-        handled = set(re.findall(r'"(/[a-z_?!-]+)"', _handler_source()))
+        from agent.ui.slash_shared import SHARED
+        handled = set(re.findall(r'"(/[a-z_?!-]+)"', _handler_source())) | set(SHARED)
         handled.add("/clear")          # handled in the browser, never sent
         missing = [c["name"] for c in _slash_catalog() if c["name"] not in handled]
         assert missing == []

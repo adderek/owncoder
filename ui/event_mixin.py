@@ -309,7 +309,6 @@ class EventHandlerMixin:
             self._write_chat(f"[{t.text_dim}]{_escape(line)}[/{t.text_dim}]")
 
     def on_phase_event(self, event) -> None:
-        t = self._t
         detail = f": {_escape(event.detail)}" if event.detail else ""
         self.query_one("#context-panel", self._wt.ContextPanel).set_context(
             f"[dim]• {_escape(event.label)}{detail}[/dim]"
@@ -340,7 +339,6 @@ class EventHandlerMixin:
 
     def on_reasoning_token_event(self, event) -> None:
         from rich.text import Text
-        t = self._t
         self._reasoning_buffer.append(event.token)
         self._reasoning_active = True
         now = time.monotonic()

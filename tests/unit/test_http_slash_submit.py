@@ -118,9 +118,10 @@ class TestServer:
         assert _LIVE_SLASH <= _known_slash()
 
     def test_live_commands_are_all_handled(self):
+        from agent.ui.slash_shared import SHARED
         src = Path(http_loop.__file__).read_text(encoding="utf-8")
         body = src[src.index("async def _handle_slash"):src.index("async def http_loop(")]
-        for name in _LIVE_SLASH:
+        for name in _LIVE_SLASH - set(SHARED):
             assert f'"{name}"' in body, name
 
 
