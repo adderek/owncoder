@@ -27,12 +27,16 @@ import sys
 from agent.config import Config
 from agent.security import policy, runner, fs, path_grants
 root, out, cmd, net = sys.argv[1:]
+if net == "net-no-death-signal":
+    class runner_libc:
+        prctl = staticmethod(lambda *a: 0)
+    runner._LIBC = runner_libc
 c = Config(); c.tools.working_dir = root; c.tools.agent_dir = root + "/.agent"
 c.security.grant_ceiling = [{"path": out, "mode": "rw"}]
 policy.setup(c); fs.init_root_pin()
 path_grants.add_grant(out, "rw")
 runner.run(["sh", "-c", cmd + "; while :; do date +%s%N > tick; sleep 0.05; done"],
-           timeout=60, network=net == "net")
+           timeout=60, network=net != "off")
 """
 
 
@@ -89,10 +93,13 @@ class TestKilledHost:
         finally:
             _kill(p)
 
-    def test_networked_command_dies_with_the_host(self, boxed):
+    # The second case is what Ubuntu 26.04 does by itself: the kernel drops the
+    # death signal set for pasta.
+    @pytest.mark.parametrize("net", ["net", "net-no-death-signal"])
+    def test_networked_command_dies_with_the_host(self, boxed, net):
         if not sec_runner._pasta_usable():
             pytest.skip("pasta not functional here")
-        _kill(_victim(boxed, "true", "net"))
+        _kill(_victim(boxed, "true", net))
         seen = (boxed.root / "tick").read_text()
         time.sleep(0.5)
         assert (boxed.root / "tick").read_text() == seen

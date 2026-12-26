@@ -175,6 +175,26 @@ def _pasta_argv(host_ports: tuple[int, ...] = ()) -> list[str]:
             "--dns-forward", _PASTA_DNS]
 
 
+# A networked command must not outlive a killed host. bwrap dies with its parent,
+# but that is pasta, and pasta's own death signal cannot be relied on: the kernel
+# drops it when the process changes credentials, which depends on the pasta build
+# and the distribution's AppArmor profile (seen on Ubuntu 26.04). So a shell leads
+# the process group and holds the read end of a pipe whose only write end is in
+# the host process; end of file there means the host is gone.
+_LIFELINE_SH = (
+    # By number from here on: dash gives a background command /dev/null as stdin and
+    # takes one-digit descriptors only.
+    'exec 4<"/proc/self/fd/$1" 3<&0; shift; '
+    '"$@" <&3 3<&- 4<&- & cmd=$!; '
+    '{ read -r _ <&4; kill -KILL -$$; } 3<&- >/dev/null 2>&1 & dog=$!; '
+    'exec 3<&- 4<&-; wait $cmd; rc=$?; kill -KILL $dog; exit $rc'
+)
+
+
+def _with_lifeline(argv: list[str], fd: int) -> list[str]:
+    return ["/bin/sh", "-c", _LIFELINE_SH, "sandbox", str(fd), *argv]
+
+
 def _pasta_usable() -> bool:
     global _PASTA_OK, _PASTA_PROBLEM
     if _PASTA_OK is None:
@@ -1385,6 +1405,11 @@ def run(
     start = time.monotonic()
     timed_out = False
     pass_fds = (seccomp_fd,) if seccomp_fd is not None else ()
+    lifeline: tuple[int, int] | None = None
+    if netns:
+        lifeline = os.pipe()            # both ends close-on-exec
+        wrapped = _with_lifeline(wrapped, lifeline[0])
+        pass_fds += (lifeline[0],)
     guarded_before = _guarded_root_names(pol.root)
     record = inflight.begin(pol, guarded_before, deny_before,
                             _external_grants(pol.root), wall)
@@ -1436,6 +1461,8 @@ def run(
             audit.record("run.error", backend=backend, argv=list(argv), error=str(e))
         raise
     finally:
+        for fd in lifeline or ():
+            os.close(fd)
         if seccomp_file is not None:
             try:
                 os.unlink(seccomp_file)
