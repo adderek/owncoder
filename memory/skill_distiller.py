@@ -19,6 +19,8 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from agent.core.json_text import extract_json
+
 if TYPE_CHECKING:
     from agent.config import Config
     from agent.memory.facts_store import FactsStore
@@ -176,25 +178,7 @@ def _normalize_body(text: str) -> str:
 
 
 def _parse_skills(raw: str) -> list[dict]:
-    """Parse LLM JSON output, tolerating markdown fences and bare arrays."""
-
-    def _extract(data) -> list[dict]:
-        if isinstance(data, dict):
-            return data.get("skills") or []
-        if isinstance(data, list):
-            return [s for s in data if isinstance(s, dict)]
-        return []
-
-    try:
-        return _extract(json.loads(raw))
-    except Exception:
-        pass
-
-    m = re.search(r"```(?:json)?\s*(.*?)\s*```", raw, re.DOTALL)
-    if m:
-        try:
-            return _extract(json.loads(m.group(1)))
-        except Exception:
-            pass
-
-    return []
+    """The model's skills: an object with "skills", or the bare list."""
+    data = extract_json(raw, (dict, list), keys=("skills",))
+    items = data.get("skills") if isinstance(data, dict) else data
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []

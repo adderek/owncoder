@@ -6,6 +6,8 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from agent.core.json_text import extract_json
+
 if TYPE_CHECKING:
     from agent.rag.code_store import CodeStore
 
@@ -26,19 +28,9 @@ Reply with JSON: {{"changed": true, "reason": "<one sentence>"}} or {{"changed":
 
 
 def _parse(text: str) -> dict | None:
-    text = text.strip()
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            return obj
-    except Exception:
-        pass
-    m = re.search(r"\{.*\}", text, re.DOTALL)
-    if m:
-        try:
-            return json.loads(m.group())
-        except Exception:
-            pass
+    obj = extract_json(text, keys=("changed",))
+    if obj is not None:
+        return obj
     if re.search(r'"changed"\s*:\s*true', text, re.I):
         return {"changed": True, "reason": ""}
     if re.search(r'"changed"\s*:\s*false', text, re.I):

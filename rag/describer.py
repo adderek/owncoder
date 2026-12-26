@@ -5,6 +5,8 @@ import json
 import logging
 import re
 
+from agent.core.json_text import extract_json
+
 logger = logging.getLogger(__name__)
 
 _SYSTEM = "Code indexer. Output terse JSON only. Descriptions: ≤12 words, fragments OK, no articles, no filler."
@@ -60,25 +62,6 @@ def _node_labels(node_type: str) -> tuple[str, str]:
     return node_type, node_type + "s"
 
 
-def _extract_json(text: str) -> dict | None:
-    text = text.strip()
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            return obj
-    except (json.JSONDecodeError, TypeError):
-        pass
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match:
-        try:
-            obj = json.loads(match.group())
-            if isinstance(obj, dict):
-                return obj
-        except (json.JSONDecodeError, TypeError):
-            pass
-    return None
-
-
 class Describer:
     def __init__(
         self,
@@ -95,7 +78,6 @@ class Describer:
 
     @property
     def endpoint(self) -> str:
-        import re
         url = str(self._client.base_url)
         m = re.search(r":(\d+)", url)
         port = f":{m.group(1)}" if m else url
@@ -199,7 +181,7 @@ class Describer:
             )
             text = response.choices[0].message.content or ""
             self.call_count += 1
-            return _extract_json(text)
+            return extract_json(text)
         except Exception as e:
             logger.warning("Describer LLM call failed: %s", e)
             return None

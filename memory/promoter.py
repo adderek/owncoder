@@ -15,6 +15,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from agent.core.json_text import extract_json
+
 if TYPE_CHECKING:
     from agent.config import Config
     from agent.memory.facts_store import FactsStore
@@ -94,21 +96,8 @@ def promote_session_to_notes(
         logger.debug("promote_session_to_notes: LLM call failed: %s", e)
         return 0
 
-    try:
-        data = json.loads(raw)
-        notes_list = data.get("notes") or []
-    except Exception:
-        # Try to extract JSON from markdown code block
-        import re
-        m = re.search(r"```json\s*(.*?)\s*```", raw, re.DOTALL)
-        if m:
-            try:
-                data = json.loads(m.group(1))
-                notes_list = data.get("notes") or []
-            except Exception:
-                return 0
-        else:
-            return 0
+    data = extract_json(raw, keys=("notes",))
+    notes_list = data["notes"] if data and isinstance(data["notes"], list) else []
 
     if not notes_list or session_mode in ("incognito", "private"):
         return 0

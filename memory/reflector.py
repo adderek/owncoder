@@ -16,6 +16,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from agent.core.json_text import extract_json
+
 if TYPE_CHECKING:
     from agent.config import Config
     from agent.memory.facts_store import FactsStore
@@ -271,26 +273,7 @@ def _read_index_tail(index_path: Path) -> list[dict]:
 
 
 def _parse_rules(raw: str) -> list[dict]:
-    """Parse LLM JSON output, tolerating markdown fences and bare arrays."""
-    import re
-
-    def _extract(data) -> list[dict]:
-        if isinstance(data, dict):
-            return data.get("rules") or []
-        if isinstance(data, list):
-            return [r for r in data if isinstance(r, dict)]
-        return []
-
-    try:
-        return _extract(json.loads(raw))
-    except Exception:
-        pass
-
-    m = re.search(r"```(?:json)?\s*(.*?)\s*```", raw, re.DOTALL)
-    if m:
-        try:
-            return _extract(json.loads(m.group(1)))
-        except Exception:
-            pass
-
-    return []
+    """The model's rules: an object with "rules", or the bare list."""
+    data = extract_json(raw, (dict, list), keys=("rules",))
+    items = data.get("rules") if isinstance(data, dict) else data
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []

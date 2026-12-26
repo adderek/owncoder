@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from agent.config import Config
     from agent.memory.facts_store import FactsStore, FactsRound
 
+from agent.core.json_text import extract_json
 from agent.memory.smart_compactor import EntityProtector as _EntityProtector
 from agent.core.context_budget import effective_ctx_window as _ctx
 
@@ -107,10 +108,7 @@ def _parse_compaction_output(text: str) -> tuple[dict, str]:
     summary_m = _SUMMARY_RE.search(text)
     facts: dict = {}
     if facts_m:
-        try:
-            facts = json.loads(facts_m.group(1).strip())
-        except json.JSONDecodeError:
-            pass
+        facts = extract_json(facts_m.group(1)) or {}
     summary = summary_m.group(1).strip() if summary_m else ""
     return facts, summary
 
@@ -365,7 +363,6 @@ _DRIFT_SYSTEM = (
     "If not drifted, set corrected_q to empty string."
 )
 
-_DRIFT_JSON_RE = re.compile(r'\{[^{}]*"drifted"[^{}]*\}', re.DOTALL)
 
 
 async def _check_goal_drift(
@@ -397,10 +394,9 @@ async def _check_goal_drift(
             metrics_role="compaction",
         )
         raw = (response.choices[0].message.content or "").strip()
-        m = _DRIFT_JSON_RE.search(raw)
-        if not m:
+        data = extract_json(raw, keys=("drifted",))
+        if data is None:
             return None
-        data = json.loads(m.group(0))
         if data.get("drifted") and data.get("corrected_q"):
             logger.info("goal_drift: drift detected; correcting q_view")
             return str(data["corrected_q"]).strip()

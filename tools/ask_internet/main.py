@@ -19,6 +19,7 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
+from agent.core.json_text import extract_json
 from agent.tools import register
 
 if TYPE_CHECKING:
@@ -96,26 +97,8 @@ def _coerce(response: str) -> dict:
     text as the answer. Never raises.
     """
     text = (response or "").strip()
-    obj = None
-    # Strip ```json fences if present.
-    if text.startswith("```"):
-        inner = text.split("```", 2)
-        if len(inner) >= 2:
-            body = inner[1]
-            if body.lower().startswith("json"):
-                body = body[4:]
-            text = body.strip()
-    try:
-        obj = json.loads(text)
-    except Exception:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start != -1 and end > start:
-            try:
-                obj = json.loads(text[start:end + 1])
-            except Exception:
-                obj = None
-    if not isinstance(obj, dict):
+    obj = extract_json(text, keys=("answer",))
+    if obj is None:
         return {"answer": text, "sources": [], "quotes": []}
 
     def _strlist(v) -> list[str]:

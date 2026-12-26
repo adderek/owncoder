@@ -23,6 +23,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from agent.core.json_text import extract_json
 from agent.tools import register
 from agent.tools._common import working_dir
 
@@ -187,19 +188,8 @@ def _pick_reviewer(config: "Config") -> tuple[str, Any] | None:
 
 
 def _parse_review(text: str) -> dict | None:
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.startswith("json"):
-            text = text[4:]
-    start = text.find("{")
-    if start < 0:
-        return None
-    try:
-        obj = json.loads(text[start:text.rfind("}") + 1])
-    except Exception:
-        return None
-    if not isinstance(obj, dict):
+    obj = extract_json(text, keys=("findings",))
+    if obj is None:
         return None
     findings = obj.get("findings")
     obj["findings"] = findings if isinstance(findings, list) else []

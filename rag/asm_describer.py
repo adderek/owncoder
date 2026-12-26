@@ -5,6 +5,8 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from agent.core.json_text import extract_json
+
 if TYPE_CHECKING:
     from agent.config import AsmAnalysisConfig, LLMConfig, TokenLimitsConfig
 
@@ -110,27 +112,6 @@ def _text(value) -> str | None:
 
 def _norm_api(name: str) -> str:
     return name.rsplit("::", 1)[-1].strip().lower()
-
-
-def _extract_json(text: str) -> dict | None:
-    text = text.strip()
-    # Try direct parse
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            return obj
-    except (json.JSONDecodeError, TypeError):
-        pass
-    # Find first JSON object
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match:
-        try:
-            obj = json.loads(match.group())
-            if isinstance(obj, dict):
-                return obj
-        except (json.JSONDecodeError, TypeError):
-            pass
-    return None
 
 
 class AsmDescriber:
@@ -315,7 +296,7 @@ class AsmDescriber:
                 return None
             choice = response.choices[0]
             text = choice.message.content or ""
-            result = _extract_json(text)
+            result = extract_json(text)
             if result is not None:
                 return result
             finish = getattr(choice, "finish_reason", None)

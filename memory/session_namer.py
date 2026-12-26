@@ -11,6 +11,8 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from agent.core.json_text import extract_json
+
 if TYPE_CHECKING:
     from agent.config import Config
     from agent.memory.session import Session
@@ -34,7 +36,6 @@ _MAX_INPUT_CHARS = 12000
 _MAX_OUTPUT_TOKENS = 400
 _MIN_MESSAGES = 2
 
-_JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 
 
 def needs_meta(session: "Session") -> bool:
@@ -98,14 +99,8 @@ async def _call_llm(config: "Config", user_content: str) -> str:
 
 def _coerce_meta(raw: str) -> dict | None:
     """Parse the model's JSON reply into a clean metadata dict, or None."""
-    m = _JSON_RE.search(raw or "")
-    if not m:
-        return None
-    try:
-        data = json.loads(m.group(0))
-    except Exception:
-        return None
-    if not isinstance(data, dict):
+    data = extract_json(raw, keys=("name", "description", "summary"))
+    if data is None:
         return None
 
     from agent.memory.session import _sanitize_short_name

@@ -17,6 +17,8 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from agent.core.json_text import extract_json
+
 if TYPE_CHECKING:
     from agent.config import Config
 
@@ -32,7 +34,6 @@ _SYSTEM = (
 )
 
 _MAX_OUTPUT_TOKENS = 120
-_JSON_RE = re.compile(r"\[.*?\]", re.DOTALL)
 
 
 def _overlap_heuristic(notes: list[dict], answer: str) -> list[str]:
@@ -78,10 +79,9 @@ async def grade_notes(
             metrics_role="note-grader",
         )
         raw = (resp.choices[0].message.content or "").strip()
-        m = _JSON_RE.search(raw)
-        if not m:
+        ids = extract_json(raw, list)
+        if ids is None:
             return _overlap_heuristic(notes, answer)
-        ids = json.loads(m.group(0))
         valid = {n["id"] for n in notes}
         return [str(i) for i in ids if str(i) in valid]
     except Exception as e:

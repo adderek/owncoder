@@ -22,6 +22,8 @@ import json
 import re
 from pathlib import Path
 
+from agent.core.json_text import extract_json
+
 _SRC_EXTS = {
     ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".go", ".rs", ".py", ".js", ".ts",
     ".tsx", ".jsx", ".java", ".kt", ".rb", ".php", ".vala", ".swift", ".m", ".mm",
@@ -119,22 +121,8 @@ def _windows(lines: list[str]):
 
 
 def _parse(out: str) -> list[dict]:
-    out = out.strip()
-    if out.startswith("```"):
-        out = re.sub(r"^```[a-zA-Z]*\n", "", out)
-        out = re.sub(r"\n```$", "", out).strip()
-    try:
-        data = json.loads(out)
-        return data if isinstance(data, list) else []
-    except json.JSONDecodeError:
-        # Best-effort: grab the first JSON array in the text.
-        m = re.search(r"\[.*\]", out, re.DOTALL)
-        if m:
-            try:
-                return json.loads(m.group(0))
-            except json.JSONDecodeError:
-                return []
-        return []
+    items = extract_json(out, list)
+    return [i for i in items if isinstance(i, dict)] if items else []
 
 
 _CALL_RE = re.compile(r"\b([A-Za-z_]\w{2,})\s*\(")
