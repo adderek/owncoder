@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from agent.tools import register
@@ -337,6 +338,26 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     return _with_rev(result, path, fpath, text)
 
 
+def _inside_check(base: Path):
+    """→ predicate: does an entry found below *base* really lie there (or in a
+    granted path)? A glob follows a symlink that the pattern names."""
+    from agent.tools._common import is_path_allowed
+
+    dirs: dict[Path, bool] = {}
+
+    def allowed(p: Path) -> bool:
+        return is_path_allowed(Path(os.path.realpath(p)), base)
+
+    def inside(p: Path) -> bool:
+        if p.is_symlink():
+            return allowed(p)
+        if p.parent not in dirs:
+            dirs[p.parent] = allowed(p.parent)
+        return dirs[p.parent]
+
+    return inside
+
+
 @register(
     "list_files",
     {
@@ -371,6 +392,12 @@ def list_files(
     if not base.is_dir():
         return {"error": f"Not a directory: {path}"}
 
+    # `path` went through the gate; the pattern must not walk back out of it.
+    if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+        return {"error": f"pattern must stay inside `path` (no '..', not absolute): {pattern}. "
+                         "Pass the other directory as `path`."}
+    inside = _inside_check(base)
+
     default_ignore = {".git", "__pycache__", "node_modules", "*.pyc", "build", "dist", ".agent", "graphify-out"}
     all_ignore = default_ignore | set(ignore_patterns or [])
 
@@ -383,7 +410,7 @@ def list_files(
     total_kept = 0
 
     for fpath in sorted(base.glob(pattern)):
-        if not fpath.is_file():
+        if not inside(fpath) or not fpath.is_file():
             continue
         rel = str(fpath.relative_to(base))
         parts = Path(rel).parts

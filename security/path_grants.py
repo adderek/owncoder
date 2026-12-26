@@ -193,18 +193,18 @@ def _ceiling_refusal(resolved: Path, mode: str) -> str | None:
                     + " and no path is pre-approved in the user config. Add a "
                       "[[security.grant_ceiling]] entry in "
                       "~/.config/agent/agent.{toml,yaml} to allow it")
-        allowed = False
-        for cpath, cmode in _ceiling:
-            if _under(cpath, resolved):
-                if want > {"ro": Access.READ, "rw": Access.WRITE}[cmode]:
-                    return (f"{resolved} is pre-approved read-only in the user "
-                            f"config ([security] grant_ceiling = \"{cpath}\" ro); "
-                            f"read-write needs a rw ceiling entry")
-                allowed = True
-                break
-        if not allowed:
+        covering = [(cpath, cmode) for cpath, cmode in _ceiling
+                    if _under(cpath, resolved)]
+        if not covering:
             return (f"{resolved} is not under any path pre-approved in the user "
                     f"config ([security] grant_ceiling)")
+        # Every covering entry counts, not the first: `ro` holds below it
+        # whatever order the entries are written in.
+        read_only = [cpath for cpath, cmode in covering if cmode == "ro"]
+        if read_only and want > Access.READ:
+            return (f"{resolved} is pre-approved read-only in the user "
+                    f"config ([security] grant_ceiling = \"{read_only[0]}\" ro); "
+                    f"read-write needs a rw ceiling entry and no ro entry above it")
 
     decision = max_access(resolved, exact_ceiling=_exact_ceiling_for(resolved))
     if decision.exact_only and resolved.is_dir():

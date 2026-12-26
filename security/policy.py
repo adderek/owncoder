@@ -252,6 +252,9 @@ def _prompt_input_globs(config: "Config", root: Path) -> list[str]:
     candidates = [
         (getattr(getattr(config, "tools", None), "preamble_path", ""), ""),
         (getattr(getattr(config, "compile_prompts", None), "cache_dir", ""), "/**"),
+        # context.py: `always/user` goes into every later chat.
+        (Path(getattr(getattr(config, "tools", None), "agent_dir", "") or ".agent")
+         / "context" / "always", "/**"),
     ]
     for raw, suffix in candidates:
         if not raw:
@@ -332,6 +335,16 @@ def _schedule_globs(root: Path, agent_dir: Path) -> list[str]:
     return [f"{rel.as_posix()}/schedule/**"]
 
 
+def _integrity_globs(root: Path, agent_dir: Path) -> list[str]:
+    """Write-deny globs for the integrity manifest and its key under a relocated
+    agent_dir. fs.py covers the default `.agent/` names."""
+    try:
+        rel = agent_dir.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return []
+    return [f"{rel.as_posix()}/integrity.json", f"{rel.as_posix()}/integrity.key"]
+
+
 def setup(config: "Config") -> Policy:
     global _policy
     root = Path(config.tools.working_dir).resolve()
@@ -342,7 +355,8 @@ def setup(config: "Config") -> Policy:
                      extra_write_deny=(_prompt_input_globs(config, root)
                                        + _state_db_globs(config, root, agent_dir)
                                        + _session_record_globs(root, agent_dir)
-                                       + _schedule_globs(root, agent_dir)))
+                                       + _schedule_globs(root, agent_dir)
+                                       + _integrity_globs(root, agent_dir)))
     from . import path_grants as _pg
     _pg.setup(config)
     # Before anything can run a command: every protected path must exist, or

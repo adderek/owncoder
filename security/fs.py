@@ -101,6 +101,13 @@ _DEFAULT_WRITE_DENY_GLOBS: list[str] = [
     # dynamically — see policy._prompt_input_globs.
     ".agent/agent.preamble",
     ".agent/compiled_prompts/**",
+    # `always/user` is appended to the context of every later chat.
+    ".agent/context/always/**",
+    # What the security checks trust: the accepted-findings baseline silences
+    # the audit, the integrity manifest and its key vouch for skills and config.
+    ".agent/security/**",
+    ".agent/integrity.json",
+    ".agent/integrity.key",
     # Memory is tool-mediated state, not a file the agent edits: `save_note`,
     # recall and compaction go through MemoryStore in the host process, which
     # opens sqlite directly and is unaffected by this. A raw write here is
