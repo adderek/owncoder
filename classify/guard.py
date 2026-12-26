@@ -202,8 +202,13 @@ async def verdict_for(config: "Config", tool: str, args_text: str) -> Verdict:
 
 
 async def guard_tool_call(config: "Config", tool: str, args: dict,
-                          decision=None, call_id: str | None = None) -> tuple[dict | None, str]:
-    """→ (denial result or None, note to append to the tool result or "")."""
+                          decision=None, call_id: str | None = None,
+                          purpose: str = "") -> tuple[dict | None, str]:
+    """→ (denial result or None, note to append to the tool result or "").
+
+    *purpose* goes to the human's question only, never to the classifier: the
+    model could talk a risky call into looking safe.
+    """
     cfg = getattr(config, "classify", None)
     if cfg is None or cfg.mode not in ("advisory", "enforce"):
         return None, ""
@@ -222,7 +227,7 @@ async def guard_tool_call(config: "Config", tool: str, args: dict,
             return None, ""
         return await _escalate(config, tool, args, args_text, None,
                                f"action classifier unavailable ({e}); "
-                               "approve manually or run /classify accept", call_id)
+                               "approve manually or run /classify accept", call_id, purpose)
 
     stats[v.label] += 1
     summary = f"{v.probe}={v.label} p={v.p:.2f} conf={v.confidence:.2f}"
@@ -245,13 +250,13 @@ async def guard_tool_call(config: "Config", tool: str, args: dict,
         stats["denied"] += 1
         return _denial(tool, f"action classifier: {summary}"), ""
     return await _escalate(config, tool, args, args_text, v, f"action classifier: {summary}",
-                           call_id)
+                           call_id, purpose)
 
 
 async def _escalate(config, tool, args, args_text, v, reason,
-                    call_id=None) -> tuple[dict | None, str]:
+                    call_id=None, purpose="") -> tuple[dict | None, str]:
     from agent.security import permissions as perms
-    question = perms.format_question(tool, args, perms.Decision(perms.ASK, reason), config)
+    question = perms.format_question(tool, args, perms.Decision(perms.ASK, reason), config, purpose)
     ok = await perms.confirm_action(question, config)
     _log(config, tool, args_text, v, "approved" if ok else "denied", "" if v else reason, call_id)
     if ok:

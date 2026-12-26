@@ -419,7 +419,7 @@ def _refused(result: dict, why: str) -> dict:
     return out
 
 
-async def _invoke_tool(name: str, fn, args: dict, config):
+async def _invoke_tool(name: str, fn, args: dict, config, purpose: str = ""):
     """Run a tool, asking the user to approve it when it refuses pending confirmation.
 
     A tool signals the refusal with ``requires_confirm`` in its result dict (a
@@ -462,6 +462,7 @@ async def _invoke_tool(name: str, fn, args: dict, config):
     if isinstance(argv, list):
         import shlex
         question += "\nCommand: " + shlex.join(str(a) for a in argv)
+    question += _perms.purpose_line(purpose, config)
     if not await _perms.confirm_action(question, config):
         return _refused(result, "the user did not approve it")
 
@@ -473,13 +474,16 @@ async def _invoke_tool(name: str, fn, args: dict, config):
 
 
 async def pre_tool_gates(name: str, args: dict, config: "Config | None",
-                         call_id: str | None = None) -> tuple[dict | None, str]:
+                         call_id: str | None = None,
+                         purpose: str = "") -> tuple[dict | None, str]:
     """Every policy gate a tool call passes before it runs, in order:
     permission policy → pre-tool hooks → action classifier.
 
     → (denial result or None, classifier note to append to the result or "").
     Shared by execute_tool and every path that writes on the model's behalf
     without a real tool call (narration fallback) — one gate, no side doors.
+    *purpose* (the model's stated reason) is shown to a human who is asked, and
+    reaches neither the hooks nor the classifier.
     """
     # Permission policy: allow / ask / deny per tool + primary argument. Runs
     # after argument validation (so the prompt shows the real arguments) and
@@ -489,7 +493,7 @@ async def pre_tool_gates(name: str, args: dict, config: "Config | None",
     if config is not None:
         try:
             from agent.security import permissions as _perms
-            _decision = await _perms.check(name, args, config)
+            _decision = await _perms.check(name, args, config, purpose=purpose)
         except Exception:
             logger.exception("permission check failed for %s", name)
             _decision = None
@@ -518,7 +522,8 @@ async def pre_tool_gates(name: str, args: dict, config: "Config | None",
     if config is not None and getattr(getattr(config, "classify", None), "mode", "off") != "off":
         try:
             from agent.classify import guard_tool_call
-            return await guard_tool_call(config, name, args, _decision, call_id=call_id)
+            return await guard_tool_call(config, name, args, _decision, call_id=call_id,
+                                         purpose=purpose)
         except Exception:
             logger.exception("classifier gate failed for %s (ignored)", name)
     return None, ""
@@ -618,13 +623,14 @@ async def execute_tool(tool_call, config: "Config | None" = None) -> str:
                 args = {k: v for k, v in args.items() if k in allowed}
 
     _blocked, _cls_note = await pre_tool_gates(name, args, config,
-                                               call_id=getattr(tool_call, "id", None))
+                                               call_id=getattr(tool_call, "id", None),
+                                               purpose=_purpose)
     if _blocked is not None:
         rules.record_tool_usage(name, False)
         return json.dumps(_blocked)
 
     try:
-        result = await _invoke_tool(name, fn, args, config)
+        result = await _invoke_tool(name, fn, args, config, _purpose)
 
         if isinstance(result, dict):
             rules.log_action(name, args, result)

@@ -101,6 +101,9 @@ reason = "pushes publish"   # optional; shown in the ask prompt / deny error
   its `reason`; the model sees it and can re-plan. Not silent.
 - `ask` — fire the ask flow (below). Timeout/no-answer resolves to **deny**
   (fail closed).
+  When the model gave a `purpose` for the call, the question ends with it, on one
+  line marked "not verified". Only the human sees it: rules, hooks and the action
+  classifier do not, or the model could talk a risky call into looking safe.
 
 ## The built-in baseline
 

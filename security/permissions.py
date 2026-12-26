@@ -766,7 +766,30 @@ async def _auto_decide(tool: str, args: dict, config: "Config", decision: Decisi
 _SHOWN_END = 300    # characters shown from each end of a long argument
 
 
-def format_question(tool: str, args: dict, decision: Decision, config: "Config") -> str:
+_PURPOSE_SHOWN = 200    # characters of the model's stated purpose
+
+
+def purpose_line(purpose: str, config: "Config") -> str:
+    """The model's own reason for a call, as one marked line, or "".
+
+    For the human only: it is a claim, so no rule and no classifier may see it.
+    Kept to one line, so it cannot imitate the other lines of the question.
+    """
+    text = reveal_hidden(" ".join(str(purpose or "").split()))
+    if not text:
+        return ""
+    try:
+        from agent.security.redaction import redact
+        text = redact(text, config)
+    except Exception:
+        logger.debug("permissions: redaction unavailable for purpose", exc_info=True)
+    if len(text) > _PURPOSE_SHOWN:
+        text = text[:_PURPOSE_SHOWN] + "…"
+    return f"\nModel's stated purpose (not verified): {text}"
+
+
+def format_question(tool: str, args: dict, decision: Decision, config: "Config",
+                    purpose: str = "") -> str:
     """Human-readable ask prompt. Arguments pass through redaction first — an
     approval prompt must not leak a secret the tool output would have masked."""
     value = _primary_value(tool, args, config)
@@ -790,12 +813,14 @@ def format_question(tool: str, args: dict, decision: Decision, config: "Config")
     text = f"Permission: {tool} — {value}"
     if decision.reason:
         text += f"\nReason: {decision.reason}"
-    return text
+    return text + purpose_line(purpose, config)
 
 
 async def check(tool: str, args: dict, config: "Config",
-                internal_security: bool = False) -> Decision:
+                internal_security: bool = False, purpose: str = "") -> Decision:
     """Resolve a call to a final allow/deny, prompting the user when needed.
+
+    *purpose* is only shown in the prompt; it never affects the verdict.
 
     An ``ask`` with no asker, a timeout, or an unrecognised answer all resolve to
     deny: fail closed. Session modes (``/permissions yolo|auto``) only ever
@@ -816,7 +841,7 @@ async def check(tool: str, args: dict, config: "Config",
         return Decision(DENY, decision.reason or "approval required, no interactive UI",
                         decision.rule)
 
-    question = format_question(tool, args, decision, config)
+    question = format_question(tool, args, decision, config, purpose)
     try:
         answer = await _ask(question, _ask_options(tool, args, config, False), config)
     except asyncio.TimeoutError:
