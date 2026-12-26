@@ -329,6 +329,7 @@ read_range_max_chars        = 16000
 # edit_file result for such small files: "whole" file or "region" (changed lines
 # with context; fewer tokens). Bigger files always get the region.
 edit_view                   = "whole"
+# A model entry can override it: [models.NAME] edit_view = "region". $AGENT_TOOLS_EDIT_VIEW wins over both.
 
 # ── UI ────────────────────────────────────────────────────────────────────────
 

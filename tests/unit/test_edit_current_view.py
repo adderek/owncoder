@@ -131,6 +131,44 @@ def test_env_switch(monkeypatch, tmp_path):
     assert load_config().tools.edit_view == "region"
 
 
+@pytest.fixture
+def two_models(work, monkeypatch):
+    """Active: "a" (no edit_view of its own); "b" asks for the region."""
+    from types import SimpleNamespace
+    from agent.config.models import ModelEntry
+    from agent.tools.files import paths
+    monkeypatch.delenv("AGENT_TOOLS_EDIT_VIEW", raising=False)
+    monkeypatch.setattr("agent.core.llm_client.make_llm_client", lambda *a, **k: object())
+    cfg = paths._config
+    cfg.model_entries = {"a": ModelEntry(base_url="http://x/v1", model="m-a"),
+                         "b": ModelEntry(base_url="http://x/v1", model="m-b", edit_view="region")}
+    cfg.llm.base_url, cfg.llm.model = "http://x/v1", "m-a"
+
+    def is_region() -> bool:
+        (work / "s.py").write_text(BODY)
+        return "unchanged" in edit_file(path="s.py", anchor="line 50\n", replacement="NEW\n")["current"]["s.py"]
+    return SimpleNamespace(config=cfg, _client=None, token_estimate=lambda: 0, is_region=is_region)
+
+
+def test_entry_view_follows_the_model_switch(two_models):
+    from agent.core.model_tier import apply_entry
+    from agent.ui.slash import _apply_model
+    assert not two_models.is_region()
+    assert _apply_model(two_models, "b")[0] and two_models.is_region()
+    assert _apply_model(two_models, "a")[0] and not two_models.is_region()
+    assert apply_entry(two_models, two_models.config, "b") and two_models.is_region()
+
+
+def test_entry_view_overrides_tools_and_env_overrides_both(two_models, monkeypatch):
+    cfg = two_models.config
+    cfg.tools.edit_view = "region"
+    assert two_models.is_region()                       # entry says nothing: inherited
+    cfg.model_entries["a"].edit_view = "whole"
+    assert not two_models.is_region()
+    monkeypatch.setenv("AGENT_TOOLS_EDIT_VIEW", "region")
+    assert two_models.is_region()
+
+
 def test_region_random_edits_never_hide_a_change(region):
     """Shown lines are the file's, shown + unchanged cover it exactly once, and
     everything called unchanged is in the old file, in the same order."""

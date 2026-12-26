@@ -222,7 +222,7 @@ class ToolsConfig:
     read_range_max_chars: int = 16_000
     # What edit_file sends back after an edit of a file that read_file would serve
     # whole: "whole" file, or "region" = the changed lines with context. A bigger
-    # file always gets the region.
+    # file always gets the region. A model entry's edit_view overrides this.
     edit_view: str = "whole"
     # Stage-scoped reads: when compaction is due, read_file results the task has
     # moved past (file changed since, superseded by a later read, or untouched
@@ -969,6 +969,7 @@ class ModelEntry:
     # active. None = inherit [llm].think_budget. For backends whose server-side
     # reasoning budget cannot be set (e.g. a vendor-managed llama-server).
     think_budget: int | None = None
+    edit_view: str = ""          # "" = inherit [tools].edit_view; whole | region
     dimensions: int = 0          # embeddings only
     query_instruct: str = ""     # embeddings only; see EmbeddingsConfig.query_instruct
     tags: list = field(default_factory=list)

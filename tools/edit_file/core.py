@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shlex
 from pathlib import Path
 
@@ -47,9 +48,14 @@ _REGION_MAX_FRACTION = 0.6          # region covers more than this: show the who
 
 
 def _region_view_wanted() -> bool:
+    """$AGENT_TOOLS_EDIT_VIEW, else the active model entry's edit_view, else [tools]."""
     try:
+        from agent.core.prompt_cache import _active_entry
         from agent.tools.files.paths import _config as _files_config
-        return str(getattr(_files_config.tools, "edit_view", "whole")) == "region"
+        view = os.environ.get("AGENT_TOOLS_EDIT_VIEW")
+        if not view:
+            view = getattr(_active_entry(_files_config), "edit_view", "") or _files_config.tools.edit_view
+        return str(view) == "region"
     except Exception:
         return False
 
