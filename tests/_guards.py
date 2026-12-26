@@ -11,12 +11,20 @@ from __future__ import annotations
 import pytest
 
 __all__ = [
+    "_cwd_is_not_the_repo",
     "_no_real_background_compile",
     "_security_policy_does_not_leak",
     "_fresh_probe_cache",
     "_isolated_token_watch_calibration",
     "_isolated_metrics",
 ]
+
+
+@pytest.fixture(autouse=True)
+def _cwd_is_not_the_repo(monkeypatch, tmp_path_factory):
+    """`.agent/` defaults to the current directory, so any test with a plain
+    Config() wrote audit rows, prompts and an index into the developer's own."""
+    monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
 
 
 @pytest.fixture(autouse=True)
