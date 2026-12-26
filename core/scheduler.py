@@ -26,6 +26,7 @@ Schedule spec grammar (parse_spec):
 from __future__ import annotations
 
 import asyncio
+import copy
 import fcntl
 import json
 import logging
@@ -663,7 +664,25 @@ def recent_runs(config: "Config", limit: int = 20) -> list[dict]:
 
 
 async def execute_job(config: "Config", job: Job) -> str:
-    """Run one job in a fresh Agent with its own session. Returns the reply."""
+    """Run one job in a fresh Agent with its own session. Returns the reply.
+
+    Never raises for a failed job: it was already claimed (a one-shot is
+    disabled by then), so the outcome has to be recorded, and the jobs claimed
+    with it still have to run.
+    """
+    reply, session_id = "", ""
+    try:
+        reply, status, session_id = await _run_job(config, job)
+    except Exception as exc:
+        logger.warning("scheduler: job %s (%s) could not run: %s", job.id, job.name, exc,
+                       exc_info=True)
+        status = f"error: {type(exc).__name__}: {exc}"[:200]
+    record_result(config, job.id, status, session_id=session_id, result=reply)
+    return reply
+
+
+async def _run_job(config: "Config", job: Job) -> tuple[str, str, str]:
+    """(reply, status, session id) of one run."""
     from agent.core.agent import Agent
     from agent.data_provider import LocalDataProvider
     from agent.memory.session import new_session, save_session
@@ -672,6 +691,9 @@ async def execute_job(config: "Config", job: Job) -> str:
     bg_id = background.register_external(
         f"sched:{job.name or job.id} ({job.spec})", "scheduler")
     try:
+        # Its own copy: tiering and failover write to config.llm, and the user
+        # may start a turn in the interactive agent while this one runs.
+        config = copy.deepcopy(config)
         agent = Agent(config, data_provider=LocalDataProvider(config=config))
         session = new_session(
             short_name=f"sched-{job.name or job.id}",
@@ -695,8 +717,7 @@ async def execute_job(config: "Config", job: Job) -> str:
             logger.debug("scheduler: session save failed", exc_info=True)
     finally:
         background.unregister(bg_id)
-    record_result(config, job.id, status, session_id=session_id, result=reply)
-    return reply
+    return reply, status, session_id
 
 
 async def run_due_jobs_async(config: "Config",
