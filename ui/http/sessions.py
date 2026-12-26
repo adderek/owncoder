@@ -7,6 +7,7 @@ import time
 
 from agent.ui.http.transcript import _attach_qa, _tokstats_record, _transcript
 from agent.ui.http.util import _agent_config
+from agent.ui.typed_history import typed_user_indices
 
 logger = logging.getLogger(__name__)
 
@@ -120,19 +121,6 @@ class SessionsMixin:
             logger.debug("http ui: session rollup failed", exc_info=True)
             return None
 
-    @staticmethod
-    def _typed_user_indices(msgs: list[dict]) -> list[int]:
-        """Positions of messages the USER actually typed.
-
-        Nudges, verify notes and goal checks are stored with role "user" too, so
-        a plain reverse scan for role == "user" lands on a harness note and
-        would re-send its text as if it were a question.
-        """
-        return [i for i, m in enumerate(msgs)
-                if m.get("role") == "user" and not m.get("_injected_kind")
-                and not m.get("_nudged") and isinstance(m.get("content"), str)
-                and m["content"].strip()]
-
     def drop_last_exchange(self) -> dict:
         """Remove the last user message and everything it produced.
 
@@ -154,7 +142,7 @@ class SessionsMixin:
         those turns changed stay changed — that is what /undo is for.
         """
         msgs = list(self.server.get_messages())
-        typed = self._typed_user_indices(msgs)
+        typed = typed_user_indices(msgs)
         try:
             from_end = int(from_end)
         except (TypeError, ValueError):

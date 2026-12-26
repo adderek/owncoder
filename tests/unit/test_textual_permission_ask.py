@@ -184,6 +184,7 @@ def test_modal_mounts_and_routes_keys_in_a_real_textual_app():
                                                 OPTIONS, 60.0), chosen.append)
             await pilot.pause()
             assert app.screen.query("#perm-dialog"), "dialog did not mount"
+            await pilot.pause(app.screen.KEY_QUIET_S + 0.1)
             await pilot.press("2")
             await pilot.pause()
             assert chosen == ["Allow for session"]

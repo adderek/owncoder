@@ -7,6 +7,7 @@ destructure the returned namespace.
 """
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from agent.security import host_git as _hg
@@ -70,6 +71,7 @@ def build_widget_classes(t) -> SimpleNamespace:
         short = name.rsplit("/", 1)[-1]
         return short[: maxlen - 1] + "…" if len(short) > maxlen else short
 
+    from agent.ui.textual_markup import escape as _tesc
     from agent.ui.textual_events import build_event_classes
     from agent.ui.render import (
         _CTX_SEGMENT_COLORS, _CTX_SEGMENT_LABELS,
@@ -93,6 +95,12 @@ def build_widget_classes(t) -> SimpleNamespace:
             if len(text) > limit:
                 text = text[: limit - 1] + "…"
         return text
+
+    def _side_log(session_dir, name: str) -> list[dict]:
+        """Records of a session's side log, sealed (vault mode) or not."""
+        from pathlib import Path
+        from agent.security import vault
+        return [r for r in vault.iter_jsonl(Path(session_dir) / name) if isinstance(r, dict)]
 
     def _dedup_files(a_data: dict) -> list:
         """Files changed in this turn, as core.changeset.FileChange objects.
@@ -472,14 +480,26 @@ def build_widget_classes(t) -> SimpleNamespace:
         """Mixin providing click-to-expand behavior shared by Q/A/Sparse views."""
 
         def _reset_line_map(self) -> None:
-            self._line_ordinals: list[int] = []
             self._entry_count: int = 0
             self._qa_entries: list[tuple] = []
 
-        def _track_line(self, ordinal: int) -> None:
-            if not hasattr(self, "_line_ordinals"):
-                self._line_ordinals = []
-            self._line_ordinals.append(ordinal)
+        def _write_line(self, ordinal: int, markup: str) -> None:
+            """Write markup that knows its entry. A counter of written lines does
+            not do: one entry takes several rows when it wraps, and a view that
+            has not been shown yet draws its entries later."""
+            from rich.style import Style
+            from rich.text import Text
+            text = Text.from_markup(markup)
+            text.stylize(Style(meta={"qa_ordinal": ordinal}))
+            self.write(text)
+
+        def _ordinal_at(self, line_idx: int) -> int | None:
+            if not 0 <= line_idx < len(self.lines):
+                return None
+            for segment in self.lines[line_idx]:
+                if segment.style is not None and "qa_ordinal" in segment.style.meta:
+                    return segment.style.meta["qa_ordinal"]
+            return None
 
         def _store_entries(self, entries: list) -> None:
             self._qa_entries = list(entries)
@@ -498,18 +518,15 @@ def build_widget_classes(t) -> SimpleNamespace:
             return ordinal
 
         def on_click(self, event) -> None:
-            ordinals = getattr(self, "_line_ordinals", [])
-            if not ordinals:
+            ordinal = self._ordinal_at(int(self.scroll_offset.y) + int(event.y))
+            if ordinal is None:
                 return
-            line_idx = int(self.scroll_offset.y) + int(event.y)
-            if 0 <= line_idx < len(ordinals):
-                ordinal = ordinals[line_idx]
-                entries = getattr(self, "_qa_entries", [])
-                if 0 <= ordinal < len(entries):
-                    _, q_data, a_data = entries[ordinal]
-                    self.post_message(ExpandTurn(ordinal, q_data or {}, a_data or {}))
-                else:
-                    self.post_message(JumpToTurn(ordinal))
+            entries = getattr(self, "_qa_entries", [])
+            if 0 <= ordinal < len(entries):
+                _, q_data, a_data = entries[ordinal]
+                self.post_message(ExpandTurn(ordinal, q_data or {}, a_data or {}))
+            else:
+                self.post_message(JumpToTurn(ordinal))
 
     class QView(_QALineTrackingMixin, RichLog):
         """View for user questions: one line per turn."""
@@ -530,8 +547,8 @@ def build_widget_classes(t) -> SimpleNamespace:
             if not q:
                 return
             text = q.get("summary_q") or q.get("content") or ""
-            self._track_line(ordinal)
-            self.write(
+            self._write_line(
+                ordinal,
                 f"[{t.text_dim}]{turn_id:>3}[/{t.text_dim}] [bold {t.user_color}]Q:[/bold {t.user_color}] {_escape(_one_line(text, wrap=self.app._wrap_enabled))}"
             )
 
@@ -554,8 +571,8 @@ def build_widget_classes(t) -> SimpleNamespace:
             if not a:
                 return
             text = a.get("summary_a") or a.get("content") or ""
-            self._track_line(ordinal)
-            self.write(
+            self._write_line(
+                ordinal,
                 f"[{t.text_dim}]{turn_id:>3}[/{t.text_dim}] [bold {t.agent_color}]A:[/bold {t.agent_color}] {_escape(_one_line(text, wrap=self.app._wrap_enabled))}"
             )
 
@@ -579,13 +596,13 @@ def build_widget_classes(t) -> SimpleNamespace:
             q_text = (q or {}).get("summary_q") or (q or {}).get("content") or ""
             a_text = (a or {}).get("summary_a") or (a or {}).get("content") or ""
             if q_text:
-                self._track_line(ordinal)
-                self.write(
+                self._write_line(
+                    ordinal,
                     f"{tag} [bold {t.user_color}][User][/bold {t.user_color}] {_escape(_one_line(q_text, wrap=self.app._wrap_enabled))}"
                 )
             if a_text:
-                self._track_line(ordinal)
-                self.write(
+                self._write_line(
+                    ordinal,
                     f"    [bold {t.agent_color}][Agent][/bold {t.agent_color}] {_escape(_one_line(a_text, wrap=self.app._wrap_enabled))}"
                 )
 
@@ -685,7 +702,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                 for k, v in cfg.items():
                     if k == "available":
                         continue
-                    lines.append(f"  [{t.text_dim}]{k}[/{t.text_dim}]  {_escape(str(v))}")
+                    lines.append(f"  [{t.text_dim}]{k}[/{t.text_dim}]  {_tesc(str(v))}")
                 lines.append("")
             return "\n".join(lines).rstrip()
 
@@ -871,7 +888,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                 cls = s.get("classification") or ""
                 cls_part = f" [magenta]{cls}[/magenta]" if cls else ""
                 meta = f"  [{t.text_dim}]{s.get('id','')}  {s.get('message_count',0)} msgs[/{t.text_dim}]"
-                lv.append(ListItem(Label(f"{_escape(label)}{cls_part}{meta}", markup=True)))
+                lv.append(ListItem(Label(f"{_tesc(label)}{cls_part}{meta}", markup=True)))
             if self._matches:
                 lv.index = 0
 
@@ -896,6 +913,12 @@ def build_widget_classes(t) -> SimpleNamespace:
         def on_key(self, event) -> None:
             if event.key == "escape":
                 self.dismiss(None)
+            elif event.key in ("up", "down"):       # the focus is in the input
+                from textual.widgets import ListView
+                lv = self.query_one("#session-picker-list", ListView)
+                if not lv.has_focus:
+                    event.stop()
+                    lv.action_cursor_up() if event.key == "up" else lv.action_cursor_down()
             elif event.key == "ctrl+t" and self._semantic_available:
                 self._semantic = not self._semantic
                 mode = "semantic" if self._semantic else "substring"
@@ -943,7 +966,7 @@ def build_widget_classes(t) -> SimpleNamespace:
         def compose(self):
             from textual.widgets import Input, Static
             with Vertical(id="vault-dialog"):
-                yield Static(f"[{t.warning}]🔐 {_escape(self._prompt)}[/{t.warning}]",
+                yield Static(f"[{t.warning}]🔐 {_tesc(self._prompt)}[/{t.warning}]",
                              id="vault-question", markup=True)
                 yield Input(password=True, id="vault-input")
                 hint = "Enter confirm · Esc cancel"
@@ -971,7 +994,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                     f"[{t.error}]Passphrases did not match — start again.[/{t.error}]")
                 self._first = None
                 self.query_one("#vault-question").update(
-                    f"[{t.warning}]🔐 {_escape(self._prompt)}[/{t.warning}]")
+                    f"[{t.warning}]🔐 {_tesc(self._prompt)}[/{t.warning}]")
                 return
             self.dismiss(value)
 
@@ -1023,13 +1046,18 @@ def build_widget_classes(t) -> SimpleNamespace:
             self._timeout = None if timeout is None else max(1.0, float(timeout))
             self._remaining = self._timeout
             self._answered = False
+            self._last_key = 0.0
+
+        # A digit counts as an answer only after this long without a key: whoever
+        # is typing when the prompt appears has not read it.
+        KEY_QUIET_S = 0.5
 
         def compose(self):
             from textual.widgets import Static
             with Vertical(id="perm-dialog"):
                 yield Static(
                     f"[{t.warning}]🔒 permission required[/{t.warning}]\n\n"
-                    + _escape(self._question),
+                    + _tesc(self._question),
                     id="perm-question",
                     markup=True,
                 )
@@ -1039,7 +1067,7 @@ def build_widget_classes(t) -> SimpleNamespace:
         def _render_options(self) -> str:
             rows = []
             for i, option in enumerate(self._options, start=1):
-                rows.append(f"  [{t.cmd_color}]{i}[/{t.cmd_color}]  {_escape(option)}")
+                rows.append(f"  [{t.cmd_color}]{i}[/{t.cmd_color}]  {_tesc(option)}")
             return "\n".join(rows)
 
         def _render_hint(self) -> str:
@@ -1049,6 +1077,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                     f"Esc denies · {deadline}[/{t.text_dim}]")
 
         def on_mount(self) -> None:
+            self._last_key = time.monotonic()
             if self._remaining is not None:
                 self.set_interval(1.0, self._tick)
 
@@ -1078,6 +1107,11 @@ def build_widget_classes(t) -> SimpleNamespace:
             if event.key == "escape":
                 event.stop()
                 self._answer("")
+                return
+            now = time.monotonic()
+            typing = now - self._last_key < self.KEY_QUIET_S
+            self._last_key = now
+            if typing:
                 return
             if event.key.isdigit():
                 idx = int(event.key) - 1
@@ -1136,12 +1170,12 @@ def build_widget_classes(t) -> SimpleNamespace:
                     elapsed = f"{w['elapsed']}s"
                     lines.append(
                         f"[{sc}]{ic}[/{sc}] [{t.text_dim}]#{w['id']}[/{t.text_dim}]"
-                        f"  [bold]{_escape(w['model'])}[/bold]"
+                        f"  [bold]{_tesc(w['model'])}[/bold]"
                         f"  [{t.text_dim}]{elapsed}[/{t.text_dim}]"
                     )
-                    lines.append(f"   [{t.text_dim}]{_escape(w['task'])}[/{t.text_dim}]")
+                    lines.append(f"   [{t.text_dim}]{_tesc(w['task'])}[/{t.text_dim}]")
                     if w["error"]:
-                        lines.append(f"   [rgb(198,40,40)]{_escape(w['error'])}[/]")
+                        lines.append(f"   [rgb(198,40,40)]{_tesc(w['error'])}[/]")
                     lines.append("")
                 body = "\n".join(lines).rstrip()
             try:
@@ -1235,7 +1269,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                         yield Static(f"[{t.text_dim}]Tools (click for details):[/{t.text_dim}]", markup=True)
                         for idx, name in enumerate(tool_names):
                             yield Button(
-                                f"{_ti(name)} {name}",
+                                f"{_ti(name)} {_tesc(name)}",
                                 id=f"tool-btn-{idx}",
                                 classes="tool-call-btn",
                             )
@@ -1244,13 +1278,13 @@ def build_widget_classes(t) -> SimpleNamespace:
                         for fidx, fc in enumerate(files):
                             stat = f" +{fc.added}/-{fc.removed}" if (fc.added or fc.removed) else ""
                             yield Button(
-                                f"📄 {_escape(fc.path)}{stat}",
+                                f"📄 {_tesc(fc.path)}{stat}",
                                 id=f"file-btn-{fidx}",
                                 classes="tool-call-btn",
                             )
                             note = fc.note()
                             if note:
-                                yield Static(f"[{t.warning}]⚠ {_escape(note)}[/{t.warning}]", markup=True)
+                                yield Static(f"[{t.warning}]⚠ {_tesc(note)}[/{t.warning}]", markup=True)
                 if self._has_reasoning():
                     yield Static(f"[{t.text_dim}]Reasoning:[/{t.text_dim}]", markup=True)
                     yield Button("🧠 thinking", id="reasoning-btn", classes="tool-call-btn")
@@ -1262,24 +1296,9 @@ def build_widget_classes(t) -> SimpleNamespace:
         def _has_reasoning(self) -> bool:
             if self._session_dir is None:
                 return False
-            try:
-                import json
-                from pathlib import Path
-                p = Path(self._session_dir) / "reasoning.jsonl"
-                if not p.exists():
-                    return False
-                tid = self._turn_id()
-                with p.open("r", encoding="utf-8") as f:
-                    for line in f:
-                        try:
-                            rec = json.loads(line)
-                        except Exception:
-                            continue
-                        if rec.get("turn") == tid and rec.get("content"):
-                            return True
-                return False
-            except Exception:
-                return False
+            tid = self._turn_id()
+            return any(rec.get("turn") == tid and rec.get("content")
+                       for rec in _side_log(self._session_dir, "reasoning.jsonl"))
 
         def on_button_pressed(self, event) -> None:
             btn_id = event.button.id or ""
@@ -1350,45 +1369,32 @@ def build_widget_classes(t) -> SimpleNamespace:
         def _load_records(self) -> list[dict]:
             if self._session_dir is None:
                 return []
-            try:
-                import json
-                from pathlib import Path
-                p = Path(self._session_dir) / "tool_calls.jsonl"
-                if not p.exists():
-                    return []
-                records = []
-                seen_ids: set = set()
-                with p.open("r", encoding="utf-8") as f:
-                    for line in f:
-                        try:
-                            rec = json.loads(line)
-                        except Exception:
-                            continue
-                        if rec.get("tool") == self._tool_name and rec.get("turn") == self._turn_id:
-                            # Same call may be logged twice (live exec + history
-                            # compaction). Keep the first row per tool_call_id.
-                            cid = rec.get("tool_call_id")
-                            if cid is not None and cid in seen_ids:
-                                continue
-                            if cid is not None:
-                                seen_ids.add(cid)
-                            records.append(rec)
-                return records
-            except Exception:
-                return []
+            records = []
+            seen_ids: set = set()
+            for rec in _side_log(self._session_dir, "tool_calls.jsonl"):
+                if rec.get("tool") != self._tool_name or rec.get("turn") != self._turn_id:
+                    continue
+                # Same call may be logged twice (live exec + history
+                # compaction). Keep the first row per tool_call_id.
+                cid = rec.get("tool_call_id")
+                if cid is not None:
+                    if cid in seen_ids:
+                        continue
+                    seen_ids.add(cid)
+                records.append(rec)
+            return records
 
         def compose(self):
             import json as _json
             from textual.containers import Vertical, ScrollableContainer
             from textual.widgets import Static
-            from rich.markup import escape as _esc
 
             records = self._load_records()
 
             with Vertical(id="tc-detail-dialog"):
                 from agent.ui.render import tool_icon as _ti
                 yield Static(
-                    f"[bold]{_ti(self._tool_name)} {_esc(self._tool_name)}[/bold]  [dim](turn {self._turn_id})[/dim]",
+                    f"[bold]{_ti(self._tool_name)} {_tesc(self._tool_name)}[/bold]  [dim](turn {self._turn_id})[/dim]",
                     markup=True,
                 )
                 # Single outer scroller holds every call; the Back button is docked
@@ -1420,7 +1426,10 @@ def build_widget_classes(t) -> SimpleNamespace:
                             if not result_str:
                                 result_str = "(empty)"
                             yield Static("[bold]Result:[/bold]", markup=True)
-                            yield Static(result_str[:4000], markup=False, classes="tc-detail-block")
+                            if len(result_str) > 4000:
+                                result_str = (result_str[:4000]
+                                              + f"\n… {len(result_str) - 4000:,} more characters")
+                            yield Static(result_str, markup=False, classes="tc-detail-block")
                 yield Button("Back  [ESC]", id="tc-detail-close")
 
         def on_button_pressed(self, event) -> None:
@@ -1467,26 +1476,8 @@ def build_widget_classes(t) -> SimpleNamespace:
         def _load_reasoning(self) -> list[str]:
             if self._session_dir is None:
                 return []
-            try:
-                import json
-                from pathlib import Path
-                p = Path(self._session_dir) / "reasoning.jsonl"
-                if not p.exists():
-                    return []
-                out: list[str] = []
-                with p.open("r", encoding="utf-8") as f:
-                    for line in f:
-                        try:
-                            rec = json.loads(line)
-                        except Exception:
-                            continue
-                        if rec.get("turn") == self._turn_id:
-                            c = rec.get("content")
-                            if c:
-                                out.append(c)
-                return out
-            except Exception:
-                return []
+            return [rec["content"] for rec in _side_log(self._session_dir, "reasoning.jsonl")
+                    if rec.get("turn") == self._turn_id and rec.get("content")]
 
         def compose(self):
             from textual.containers import Vertical, ScrollableContainer
@@ -1581,7 +1572,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                     return result.stdout
             except Exception:
                 pass
-            return f"[dim]No diff available for {_escape(path)}[/dim]"
+            return f"No diff available for {path}"
 
         def _load_spilled(self, diff_ref: str) -> "str | None":
             session = getattr(self.app, "_session", None)
@@ -1600,7 +1591,6 @@ def build_widget_classes(t) -> SimpleNamespace:
         def compose(self):
             from textual.containers import Vertical, ScrollableContainer
             from textual.widgets import Static
-            from rich.markup import escape as _esc
 
             path = self._entry.get("path", "")
             added = self._entry.get("added", 0) or 0
@@ -1613,11 +1603,11 @@ def build_widget_classes(t) -> SimpleNamespace:
 
             with Vertical(id="diff-dialog"):
                 yield Static(
-                    f"[bold]📄 {_esc(path)}[/bold]{stat}",
+                    f"[bold]📄 {_tesc(path)}[/bold]{stat}",
                     markup=True,
                 )
                 if note:
-                    yield Static(f"[{t.warning}]⚠ {_esc(note)}[/{t.warning}]", markup=True)
+                    yield Static(f"[{t.warning}]⚠ {_tesc(note)}[/{t.warning}]", markup=True)
                 with ScrollableContainer(id="diff-body"):
                     yield Static(diff_text, markup=False)
                 yield Button("Close  [ESC]", id="diff-close")
@@ -1670,18 +1660,18 @@ def build_widget_classes(t) -> SimpleNamespace:
             from textual.widgets import Static
 
             with Vertical(id="cs-files-dialog"):
-                yield Static(f"[bold]{_escape(self._cs.headline())}[/bold]", markup=True)
+                yield Static(f"[bold]{_tesc(self._cs.headline())}[/bold]", markup=True)
                 with ScrollableContainer(id="cs-files-body"):
                     for idx, fc in enumerate(self._cs.files):
                         stat = f" +{fc.added}/-{fc.removed}" if (fc.added or fc.removed) else ""
                         yield Button(
-                            f"📄 {_escape(fc.path)}{stat}",
+                            f"📄 {_tesc(fc.path)}{stat}",
                             id=f"cs-file-btn-{idx}",
                             classes="tool-call-btn",
                         )
                         note = fc.note()
                         if note:
-                            yield Static(f"[{t.warning}]⚠ {_escape(note)}[/{t.warning}]", markup=True)
+                            yield Static(f"[{t.warning}]⚠ {_tesc(note)}[/{t.warning}]", markup=True)
                 yield Button("Close  [ESC]", id="cs-files-close")
 
         def on_button_pressed(self, event) -> None:
@@ -1754,7 +1744,7 @@ def build_widget_classes(t) -> SimpleNamespace:
             ]
             for (role, model, tier), n in items:
                 lines.append(
-                    f"{_escape(role):<{rw}}  {_escape(model):<{mw}}  "
+                    f"{_tesc(role):<{rw}}  {_tesc(model):<{mw}}  "
                     f"[{t.text_dim}]{tier:<{tw}}[/{t.text_dim}]  ×{n}"
                 )
             return "\n".join(lines)
@@ -1769,8 +1759,8 @@ def build_widget_classes(t) -> SimpleNamespace:
             for c in calls:
                 lines.append(
                     f"[{t.text_dim}]+{c['t']:>7.1f}s[/{t.text_dim}]  "
-                    f"{_escape(c.get('role', '?')):<{rw}}  "
-                    f"{_escape(c.get('model', '?'))}"
+                    f"{_tesc(c.get('role', '?')):<{rw}}  "
+                    f"{_tesc(c.get('model', '?'))}"
                     f"  [{t.text_dim}]{c.get('tier', '?')}[/{t.text_dim}]"
                 )
             return "\n".join(lines)
@@ -1964,7 +1954,7 @@ def build_widget_classes(t) -> SimpleNamespace:
                 if mode == "always" or len(models) > 1 or worker_count > 0:
                     if models:
                         mparts = [
-                            f"{_escape(_short_model(name))}×{n}" if n > 1 else _escape(_short_model(name))
+                            f"{_tesc(_short_model(name))}×{n}" if n > 1 else _tesc(_short_model(name))
                             for name, n in sorted(models.items(), key=lambda kv: (-kv[1], kv[0]))
                         ]
                         parts.append(
@@ -2110,6 +2100,7 @@ def build_widget_classes(t) -> SimpleNamespace:
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
             self._history: list[str] = []
+            self._off_record: set[str] = set()      # typed while nothing may be kept
             self._mode: str = "normal"  # "normal" | "browsing" | "editing"
             self._history_idx: int | None = None
             self._edit_source_idx: int | None = None
@@ -2127,22 +2118,52 @@ def build_widget_classes(t) -> SimpleNamespace:
             except Exception:
                 pass
 
+        @staticmethod
+        def _may_save() -> bool:
+            # The file is not sealed, so in vault mode nothing goes there either.
+            from agent.security import vault
+            return vault.persist_allowed() and not vault.encrypting()
+
         def on_unmount(self) -> None:
+            if not self._may_save():
+                return
             try:
                 from agent.ui.prefs import load_prefs, save_prefs
                 prefs = load_prefs()
-                prefs[self._HISTORY_PREFS_KEY] = self._history[-self._MAX_SAVED_HISTORY:]
+                saved = prefs.get(self._HISTORY_PREFS_KEY, [])
+                mine = [h for h in self._history if h not in self._off_record]
+                # Another session in this directory may have saved since.
+                known = set(self._history) | self._off_record
+                other = [h for h in saved if h not in known] if isinstance(saved, list) else []
+                prefs[self._HISTORY_PREFS_KEY] = (other + mine)[-self._MAX_SAVED_HISTORY:]
                 save_prefs(prefs)
             except Exception:
                 pass
 
         def add_to_history(self, text: str) -> None:
+            if not self._may_save():
+                if text not in self._history:
+                    self._off_record.add(text)
+            else:
+                self._off_record.discard(text)
             self._history = [h for h in self._history if h != text]
             self._history.append(text)
 
         def _remove_count_for(self, idx: int) -> int:
-            """How many interactions are removed when editing history[idx]."""
-            return len(self._history) - idx
+            """How many prompts of this conversation go when history[idx] is sent
+            again. The history also has prompts of earlier sessions, and a
+            repeated one only once, so its positions say nothing about that."""
+            from agent.ui.typed_history import turns_since
+            try:
+                return turns_since(self.app._server.get_messages(), self._history[idx])
+            except Exception:
+                return 0
+
+        @staticmethod
+        def _removal_hint(rc: int) -> str:
+            if not rc:
+                return "  [dim](sent as a new message)[/dim]"
+            return f"  [dim](removes {rc} interaction{'s' if rc != 1 else ''})[/dim]"
 
         def _enter_browsing(self, idx: int) -> None:
             self._mode = "browsing"
@@ -2150,7 +2171,7 @@ def build_widget_classes(t) -> SimpleNamespace:
             self.load_text(self._history[idx])
             self.move_cursor(self.document.end)
             rc = self._remove_count_for(idx)
-            rc_str = f"  [dim](removes {rc} interaction{'s' if rc != 1 else ''})[/dim]"
+            rc_str = self._removal_hint(rc)
             self.post_message(
                 self.HintChanged(
                     f"[bold]↑↓[/bold] navigate  [bold]ENTER[/bold]=edit&retry  [bold]ESC[/bold]=cancel{rc_str}"
@@ -2169,7 +2190,7 @@ def build_widget_classes(t) -> SimpleNamespace:
             self._mode = "editing"
             self._edit_source_idx = self._history_idx
             rc = self._remove_count_for(self._edit_source_idx)
-            rc_str = f"  [dim](removes {rc} interaction{'s' if rc != 1 else ''})[/dim]"
+            rc_str = self._removal_hint(rc)
             self.post_message(
                 self.HintChanged(
                     f"[bold]ENTER[/bold]=retry  [bold]ESC[/bold]=cancel{rc_str}"
@@ -2271,6 +2292,12 @@ def build_widget_classes(t) -> SimpleNamespace:
                 if event.key == "enter":
                     event.prevent_default()
                     text = self.text.strip()
+                    if (self._comp_matches and self._comp_idx >= 0
+                            and text != self._comp_matches[self._comp_idx][0]):
+                        # Highlighted with the arrows: take it, do not send "/mo".
+                        self._fill_completion()
+                        self._clear_completions()
+                        return
                     if text:
                         self._clear_completions()
                         self.post_message(PromptInput.Submitted(self, text))
@@ -2320,10 +2347,6 @@ def build_widget_classes(t) -> SimpleNamespace:
 
     # ── paths view ────────────────────────────────────────────────────────────
 
-    def _path_id(path) -> str:
-        """Safe widget ID from a path string."""
-        return "pg-" + str(path).replace("/", "_").replace(".", "_").replace(" ", "_")[-60:]
-
     class PathGrantRow(Static):
         """One row per PathGrant in the paths tab."""
 
@@ -2356,25 +2379,25 @@ def build_widget_classes(t) -> SimpleNamespace:
             oc = origin_colors.get(g.origin, t.text_dim)
             state_icon = "⚠ " if g.state == "pending" else "  "
             label = (
-                f"{state_icon}[bold]{_escape(str(g.path))}[/bold]"
+                f"{state_icon}[bold]{_tesc(str(g.path))}[/bold]"
                 f"  [{oc}]{g.origin}[/{oc}]"
                 f"  [{mode_color}]{g.mode.upper()}[/{mode_color}]"
             )
             if g.state == "pending":
-                label += f"  [{t.warning}][pending][/{t.warning}]"
+                label += f"  [{t.warning}]{_tesc('[pending]')}[/{t.warning}]"
             with _H(classes="grant-row"):
                 yield Static(label, markup=True, classes="grant-path-label")
                 if g.state == "pending":
-                    yield _Btn("Accept", id=f"accept-{_path_id(g.path)}", variant="success", classes="grant-btn")
-                    yield _Btn("Reject", id=f"reject-{_path_id(g.path)}", variant="error", classes="grant-btn")
+                    yield _Btn("Accept", id="grant-accept", variant="success", classes="grant-btn")
+                    yield _Btn("Reject", id="grant-reject", variant="error", classes="grant-btn")
 
         def on_button_pressed(self, event) -> None:
             bid = event.button.id or ""
             path = self._grant.path
-            if bid.startswith("accept-"):
+            if bid == "grant-accept":
                 self.post_message(PathGrantRow.Accepted(path))
                 event.stop()
-            elif bid.startswith("reject-"):
+            elif bid == "grant-reject":
                 self.post_message(PathGrantRow.Rejected(path))
                 event.stop()
 

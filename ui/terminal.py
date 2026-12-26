@@ -68,6 +68,7 @@ def _build_textual_app(agent: "Agent", session=None, server=None):
     from textual.worker import Worker, WorkerState
     from textual import work
     from rich.markup import escape as _escape
+    from agent.ui.textual_markup import escape as _tesc
     from rich.markdown import Markdown
 
     from agent.ui.textual_widgets import build_widget_classes
@@ -241,10 +242,10 @@ def _build_textual_app(agent: "Agent", session=None, server=None):
             session_label = ""
             if self._session:
                 label = self._session.short_name or self._session.id
-                session_label = f"  [{t.text_dim}]{label}[/{t.text_dim}]"
+                session_label = f"  [{t.text_dim}]{_tesc(label)}[/{t.text_dim}]"
             with Horizontal(id="header-bar"):
                 yield Static(
-                    f"[bold]{_escape(_project_name)}[/bold]  [{t.text_dim}]{_info['model']}[/{t.text_dim}]{session_label}",
+                    f"[bold]{_tesc(_project_name)}[/bold]  [{t.text_dim}]{_tesc(_info['model'])}[/{t.text_dim}]{session_label}",
                     id="header-title",
                 )
                 yield EffortChip("", id="effort-chip")
@@ -661,25 +662,20 @@ def _build_textual_app(agent: "Agent", session=None, server=None):
             user_text = event.value.strip()
             if not user_text:
                 return
+            if self._agent_running:
+                # Cutting the history under a running turn would lose its work.
+                event.area.load_text(user_text)
+                self._write_sys(
+                    f"[{t.warning}]Agent running — stop it (or wait) before "
+                    f"going back to an earlier message.[/{t.warning}]", switch_tab=False)
+                return
             if event.remove_count > 0:
-                _msgs = self._server.get_messages()
-                user_positions = [
-                    i for i, m in enumerate(_msgs) if m.get("role") == "user"
-                ]
-                if event.remove_count >= len(user_positions):
-                    system = next(
-                        (m for m in _msgs if m.get("role") == "system"), None
-                    )
-                    self._server.set_messages([system] if system else [])
-                else:
-                    cut = user_positions[-event.remove_count]
-                    self._server.set_messages(_msgs[:cut])
+                from agent.ui.typed_history import cut_last
+                self._server.set_messages(
+                    cut_last(self._server.get_messages(), event.remove_count))
                 self._refresh_token_bar()
-            input_widget = self.query_one("#input-bar", PromptInput)
-            if event.area._edit_source_idx is not None:
-                input_widget._history = input_widget._history[: event.area._edit_source_idx]
-            input_widget.add_to_history(user_text)
-            self._begin_chat(user_text)
+            # From here it is a message like any other (":command" included).
+            await self.on_prompt_input_submitted(PromptInput.Submitted(event.area, user_text))
 
         def _update_loading_tokens(self) -> None:
             try:

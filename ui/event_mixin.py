@@ -11,6 +11,8 @@ import time
 import traceback
 
 from rich.markup import escape as _escape
+
+from agent.ui.textual_markup import escape as _tesc
 from rich.markdown import Markdown
 
 logger = logging.getLogger(__name__)
@@ -255,10 +257,9 @@ class EventHandlerMixin:
         except Exception:
             pass
         from agent.ui.render import tool_icon as _ti
-        label = f"[{t.tool_color}]{_ti(event.name)} {_escape(event.name)}[/{t.tool_color}]"
+        label = f"[{t.tool_color}]{_ti(event.name)} {_tesc(event.name)}[/{t.tool_color}]"
         if preview:
-            safe_preview = preview.replace("[", "\\[").replace("]", "\\]")
-            label += f" [dim]({safe_preview})[/dim]"
+            label += f" [dim]({_tesc(preview)})[/dim]"
         self.query_one("#context-panel", self._wt.ContextPanel).set_context(label)
         self._title_task_label = event.name
 
@@ -309,9 +310,9 @@ class EventHandlerMixin:
             self._write_chat(f"[{t.text_dim}]{_escape(line)}[/{t.text_dim}]")
 
     def on_phase_event(self, event) -> None:
-        detail = f": {_escape(event.detail)}" if event.detail else ""
+        detail = f": {_tesc(event.detail)}" if event.detail else ""
         self.query_one("#context-panel", self._wt.ContextPanel).set_context(
-            f"[dim]• {_escape(event.label)}{detail}[/dim]"
+            f"[dim]• {_tesc(event.label)}{detail}[/dim]"
         )
         self._title_task_label = event.label
 

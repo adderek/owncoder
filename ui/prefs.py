@@ -26,4 +26,5 @@ def load_prefs() -> Dict[str, Any]:
 def save_prefs(prefs: Dict[str, Any]) -> None:
     path = get_prefs_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(prefs, indent=2) + "\n", encoding="utf-8")
+    from agent._atomic import write_text_atomic
+    write_text_atomic(path, json.dumps(prefs, indent=2) + "\n")
