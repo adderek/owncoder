@@ -1681,7 +1681,7 @@ def _try_detect_ctx_window(config: Config, data: dict) -> None:
         if not isinstance(ctx_size, int) or ctx_size <= 0:
             # llama.cpp: runtime n_ctx is in /props, not in /v1/models per-model data
             from agent.config.model_probe import _probe_llamacpp_props
-            ctx_size = _probe_llamacpp_props("default", config.llm.base_url, timeout=3)
+            ctx_size = _probe_llamacpp_props(config.llm.base_url, timeout=3)
         if not isinstance(ctx_size, int) or ctx_size <= 0:
             # llama.cpp router: a preset that is not loaded has no meta and the
             # router's /props says 0 — its launch args carry the real --ctx-size.

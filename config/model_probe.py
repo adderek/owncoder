@@ -114,16 +114,35 @@ def join_enrichment(timeout: float = 20.0) -> None:
     _startup_enrichment = None
 
 
+def _by_endpoint(config: "Config") -> "dict[str, list[tuple[str, ModelEntry]]]":
+    """Model entries grouped by the endpoints that may be asked."""
+    by_url: dict[str, list[tuple[str, "ModelEntry"]]] = {}
+    for name, entry in config.model_entries.items():
+        if _may_ask(config, entry.base_url):
+            by_url.setdefault(entry.base_url, []).append((name, entry))
+    return by_url
+
+
+def _may_ask(config: "Config", base_url: str) -> bool:
+    from agent.security import airgap
+    return not airgap.is_enabled(config) or airgap.is_local_url(base_url)
+
+
+def _shared_key(entries: "list[tuple[str, ModelEntry]]") -> str:
+    """The API key of an endpoint: that of the first entry which has a real one
+    ("local" is the default of an entry without)."""
+    keys = [e.api_key for _name, e in entries if e.api_key]
+    return next((k for k in keys if k != "local"), keys[0] if keys else "")
+
+
 def enrich_model_entries(config: "Config", timeout: int = 3) -> None:
     """Probe all unique endpoints and enrich model_entries in-place."""
     global_max_ctx = getattr(config.llm, "global_max_ctx", 0)
-    by_url: dict[str, list[tuple[str, "ModelEntry"]]] = {}
-    for name, entry in config.model_entries.items():
-        by_url.setdefault(entry.base_url, []).append((name, entry))
-
-    for base_url, entries in by_url.items():
-        api_key = entries[0][1].api_key  # all entries on same url share key
-        _probe_endpoint(base_url, api_key, entries, timeout, global_max_ctx)
+    for base_url, entries in _by_endpoint(config).items():
+        try:
+            _probe_endpoint(base_url, _shared_key(entries), entries, timeout, global_max_ctx)
+        except Exception:       # an odd answer of one server is no reason to skip the rest
+            logger.warning("[model-probe] %s: answer not understood", base_url, exc_info=True)
 
 
 def refresh_ctx_windows(config: "Config", timeout: int = 3) -> dict[str, int]:
@@ -138,18 +157,16 @@ def refresh_ctx_windows(config: "Config", timeout: int = 3) -> dict[str, int]:
     global_max_ctx = getattr(config.llm, "global_max_ctx", 0)
     updated: dict[str, int] = {}
 
-    by_url: dict[str, list[tuple[str, "ModelEntry"]]] = {}
-    for name, entry in config.model_entries.items():
-        by_url.setdefault(entry.base_url, []).append((name, entry))
-
-    for base_url, entries in by_url.items():
-        api_key = entries[0][1].api_key
-        probed = _probe_ctx_force(base_url, api_key, entries, timeout, global_max_ctx)
-        updated.update(probed)
+    for base_url, entries in _by_endpoint(config).items():
+        try:
+            updated.update(_probe_ctx_force(
+                base_url, _shared_key(entries), entries, timeout, global_max_ctx))
+        except Exception:
+            logger.warning("[model-probe] %s: answer not understood", base_url, exc_info=True)
 
     # Probe embeddings endpoint separately (cfg.embeddings is not a model_entry)
     emb = config.embeddings
-    if emb and emb.base_url:
+    if emb and emb.base_url and _may_ask(config, emb.base_url):
         emb_ctx = _probe_ctx_single(emb.base_url, getattr(emb, "api_key", ""), emb.model, timeout)
         if emb_ctx and emb_ctx > 0:
             updated["__emb__"] = emb_ctx
@@ -174,6 +191,61 @@ def _model_list(data) -> list:
     return []
 
 
+def _get_models(base_url: str, api_key: str, timeout: int):
+    """Parsed answer of GET <base_url>/models, past every cache. None = no answer."""
+    try:
+        req = urllib.request.Request(base_url.rstrip("/") + "/models", method="GET")
+        if api_key:
+            req.add_header("Authorization", f"Bearer {api_key}")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())
+    except Exception:
+        return None
+
+
+def _match_model(model: str, data) -> dict:
+    """The server's record of *model* from a /models answer, or {}.
+
+    Ids and aliases count alike, and an exact name anywhere in the list beats a
+    partial one: "qwen3" must not get the context size of "qwen3-embed".
+    """
+    models = [m for m in _model_list(data)
+              if isinstance(m, dict) and isinstance(m.get("id"), str)]
+    cfg = (model or "").lower()
+    rules = (
+        lambda n: n == model,
+        lambda n: n.lower() == cfg or _strip_ext(n) == cfg,
+        lambda n: n.lower().startswith(cfg),
+        lambda n: cfg in n.lower(),
+    )
+    for rule in rules:
+        for m in models:
+            if any(rule(n) for n in _advertised_names(m)):
+                return m
+    return {}
+
+
+def _server_ctx(server_info: dict, base_url: str, timeout: int) -> int | None:
+    """The context size a server runs *server_info*'s model with, or None."""
+    meta = server_info.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+
+    def _candidates():
+        # What the server is configured with ...
+        yield meta.get("n_ctx")     # llama.cpp; others put it at the top level
+        yield server_info.get("n_ctx")
+        yield server_info.get("context_length")
+        yield server_info.get("max_model_len")
+        # ... a router preset that is not loaded: its launch arguments
+        yield _router_ctx_size(server_info)
+        if not _looks_like_ollama(base_url):
+            yield _probe_llamacpp_props(base_url, timeout)
+        # ... and only then what the model could do at most.
+        yield meta.get("n_ctx_train")
+
+    return next((n for n in _candidates() if isinstance(n, int) and n > 0), None)
+
+
 def _probe_endpoint(
     base_url: str,
     api_key: str,
@@ -192,30 +264,14 @@ def _probe_endpoint(
     if data is None:
         return  # unreachable or unknown format — skip silently
 
-    server_models: dict[str, dict] = {
-        m["id"]: m for m in _model_list(data) if isinstance(m, dict) and "id" in m
-    }
     is_ollama = _looks_like_ollama(base_url)
 
     for name, entry in entries:
-        # Fuzzy model name matching: try exact, then strip extensions, then substring
-        server_info = server_models.get(entry.model) or {}
-        if not server_info:
-            for sid, sm in server_models.items():
-                cfg_lower = entry.model.lower()
-                sid_lower = sid.lower()
-                if (
-                    sid_lower == cfg_lower
-                    or _strip_ext(sid_lower) == cfg_lower
-                    or sid_lower.startswith(cfg_lower)
-                    or cfg_lower in sid_lower
-                ):
-                    server_info = sm
-                    break
+        server_info = _match_model(entry.model, data)
         # Warn if probed model name differs from config (ignoring file extensions)
-        matched_id = (server_info or {}).get("id", "")
+        matched_id = server_info.get("id", "")
         if matched_id:
-            if _strip_ext(matched_id) != _strip_ext(entry.model):
+            if _strip_ext(entry.model) not in map(_strip_ext, _advertised_names(server_info)):
                 # Logged, not printed: enrichment runs on a background thread
                 # while startup is asking questions, and a stray line lands in
                 # the middle of the prompt someone is answering.
@@ -236,40 +292,19 @@ def _enrich_entry(
     global_max_ctx: int = 0,
 ) -> None:
     # --- ctx_window ---
-    # Runtime context sources: reflect actual server configuration.
-    # 1. Runtime n_ctx: llama.cpp puts it in meta{}; others expose it top-level or as context_length
-    _meta = server_info.get("meta", {}) or {}
-    server_ctx = (
-        _meta.get("n_ctx")
-        or server_info.get("n_ctx")
-        or server_info.get("context_length")
-        or server_info.get("max_model_len")
-    )
-
-    # 2. If not found, try /props (for llama.cpp) or other probes
-    if not isinstance(server_ctx, int) or server_ctx <= 0:
-        if not is_ollama:
-            server_ctx = _probe_llamacpp_props(name, base_url, timeout)
-
-    # 2b. llama.cpp router: an unloaded preset's --ctx-size from its launch args
-    if not isinstance(server_ctx, int) or server_ctx <= 0:
-        server_ctx = _router_ctx_size(server_info)
-
-    # 3. Fallback to n_ctx_train (model capacity) if still not found
-    if not isinstance(server_ctx, int) or server_ctx <= 0:
-        server_ctx = (server_info.get("meta", {}) or {}).get("n_ctx_train")
-
-    if isinstance(server_ctx, int) and server_ctx > 0:
+    server_ctx = _server_ctx(server_info, base_url, timeout)
+    if server_ctx:
         _fill_or_warn(name, "ctx_window", entry, server_ctx, global_max_ctx)
 
     # --- cost fields (OpenRouter exposes pricing per token) ---
     pricing = server_info.get("pricing", {})
-    if pricing:
+    if isinstance(pricing, dict):
         prompt_price = _safe_float(pricing.get("prompt"))    # USD/token
         compl_price  = _safe_float(pricing.get("completion"))
-        if prompt_price is not None:
+        # OpenRouter: -1 = depends on the model it routes to
+        if prompt_price is not None and prompt_price >= 0:
             _fill_or_warn(name, "cost_in_per_1k", entry, prompt_price * 1000)
-        if compl_price is not None:
+        if compl_price is not None and compl_price >= 0:
             _fill_or_warn(name, "cost_out_per_1k", entry, compl_price * 1000)
 
     # --- params_b (Ollama /api/show gives authoritative value) ---
@@ -317,7 +352,7 @@ def _ollama_enrich(name: str, entry: "ModelEntry", base_url: str, timeout: int) 
 
 # ── llama.cpp /props probe ─────────────────────────────────────────────────────
 
-def _probe_llamacpp_props(name: str, base_url: str, timeout: int) -> int | None:
+def _probe_llamacpp_props(base_url: str, timeout: int) -> int | None:
     """Query llama.cpp /props for the runtime n_ctx (-c value, not model max).
 
     Returns the value; caller is responsible for updating the entry.
@@ -329,59 +364,24 @@ def _probe_llamacpp_props(name: str, base_url: str, timeout: int) -> int | None:
             data = json.loads(resp.read())
     except Exception:
         return None
-    n_ctx = data.get("n_ctx")
-    return n_ctx if isinstance(n_ctx, int) and n_ctx > 0 else None
+    if not isinstance(data, dict):
+        return None
+    settings = data.get("default_generation_settings")
+    for source in (settings, data):     # at the top level in old versions only
+        n_ctx = source.get("n_ctx") if isinstance(source, dict) else None
+        if isinstance(n_ctx, int) and n_ctx > 0:
+            return n_ctx
+    return None
 
 
 # ── force-refresh probes ──────────────────────────────────────────────────────
 
 def _probe_ctx_single(base_url: str, api_key: str, model: str, timeout: int) -> int | None:
     """Probe one endpoint/model for ctx_window. Returns int or None."""
-    url = base_url.rstrip("/") + "/models"
-    try:
-        req = urllib.request.Request(url, method="GET")
-        req.add_header("Authorization", f"Bearer {api_key}")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
-    except Exception:
+    data = _get_models(base_url, api_key, timeout)
+    if data is None:
         return None
-
-    server_models: dict[str, dict] = {
-        m["id"]: m for m in _model_list(data) if isinstance(m, dict) and "id" in m
-    }
-    server_info = server_models.get(model) or {}
-    if not server_info:
-        # A router preset answers to its aliases too (see _advertised_names).
-        server_info = next(
-            (sm for sm in server_models.values()
-             if model.lower() in (n.lower() for n in _advertised_names(sm))),
-            {},
-        )
-    if not server_info:
-        for sid, sm in server_models.items():
-            if (
-                sid.lower() == model.lower()
-                or _strip_ext(sid.lower()) == model.lower()
-                or model.lower() in sid.lower()
-            ):
-                server_info = sm
-                break
-
-    _meta = server_info.get("meta", {}) or {}
-    server_ctx = (
-        _meta.get("n_ctx")
-        or server_info.get("n_ctx")
-        or server_info.get("context_length")
-        or server_info.get("max_model_len")
-    )
-    if not isinstance(server_ctx, int) or server_ctx <= 0:
-        server_ctx = _router_ctx_size(server_info)
-    if not isinstance(server_ctx, int) or server_ctx <= 0:
-        if not _looks_like_ollama(base_url):
-            server_ctx = _probe_llamacpp_props("", base_url, timeout)
-    if not isinstance(server_ctx, int) or server_ctx <= 0:
-        server_ctx = (server_info.get("meta", {}) or {}).get("n_ctx_train")
-    return server_ctx if isinstance(server_ctx, int) and server_ctx > 0 else None
+    return _server_ctx(_match_model(model, data), base_url, timeout)
 
 
 def _probe_ctx_force(
@@ -392,52 +392,17 @@ def _probe_ctx_force(
     global_max_ctx: int = 0,
 ) -> dict[str, int]:
     """Probe endpoint and force-overwrite ctx_window for all entries. Returns updated map."""
-    url = base_url.rstrip("/") + "/models"
-    try:
-        req = urllib.request.Request(url, method="GET")
-        req.add_header("Authorization", f"Bearer {api_key}")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
-    except Exception:
+    data = _get_models(base_url, api_key, timeout)
+    if data is None:
         return {}
-
-    server_models: dict[str, dict] = {
-        m["id"]: m for m in _model_list(data) if isinstance(m, dict) and "id" in m
-    }
-    is_ollama = _looks_like_ollama(base_url)
     updated: dict[str, int] = {}
-
     for name, entry in entries:
-        server_info = server_models.get(entry.model) or {}
-        if not server_info:
-            for sid, sm in server_models.items():
-                if (
-                    sid.lower() == entry.model.lower()
-                    or _strip_ext(sid.lower()) == entry.model.lower()
-                    or entry.model.lower() in sid.lower()
-                ):
-                    server_info = sm
-                    break
-
-        _meta = server_info.get("meta", {}) or {}
-        server_ctx = (
-            _meta.get("n_ctx")
-            or server_info.get("n_ctx")
-            or server_info.get("context_length")
-            or server_info.get("max_model_len")
-        )
-        if not isinstance(server_ctx, int) or server_ctx <= 0:
-            if not is_ollama:
-                server_ctx = _probe_llamacpp_props(name, base_url, timeout)
-        if not isinstance(server_ctx, int) or server_ctx <= 0:
-            server_ctx = (_meta or {}).get("n_ctx_train")
-
-        if isinstance(server_ctx, int) and server_ctx > 0:
+        server_ctx = _server_ctx(_match_model(entry.model, data), base_url, timeout)
+        if server_ctx:
             if global_max_ctx > 0:
                 server_ctx = min(server_ctx, global_max_ctx)
             entry.ctx_window = server_ctx
             updated[name] = server_ctx
-
     return updated
 
 
@@ -518,14 +483,8 @@ def list_endpoint_models(base_url: str, api_key: str = "", timeout: int = 3) -> 
     """
     if not base_url:
         return None
-    url = base_url.rstrip("/") + "/models"
-    try:
-        req = urllib.request.Request(url, method="GET")
-        if api_key:
-            req.add_header("Authorization", f"Bearer {api_key}")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
-    except Exception:
+    data = _get_models(base_url, api_key, timeout)
+    if data is None:
         return None
     return {
         name for m in _model_list(data)
@@ -807,11 +766,16 @@ async def _run_recovery_probe(config, entry, key: tuple[str, str]) -> None:
             ),
             timeout=10,
         )
-    except Exception:
+    except Exception as e:
         _PROBE_BACKOFF[key] = min(
             _PROBE_BACKOFF.get(key, _PROBE_MIN_INTERVAL_S) * 2, _PROBE_MAX_BACKOFF_S,
         )
-        mark_rate_limited(key[0], key[1], cooldown_s=_PROBE_BACKOFF[key])
+        # 400/422: the server is up and dislikes this probe. Extending the
+        # cooldown for that would keep the model away for good.
+        if getattr(e, "status_code", None) not in (400, 422):
+            until = _RL_COOLDOWN.get(key, 0.0)      # may be hours: a daily quota
+            mark_rate_limited(key[0], key[1], cooldown_s=_PROBE_BACKOFF[key])
+            _RL_COOLDOWN[key] = max(until, _RL_COOLDOWN[key])
     else:
         _RL_COOLDOWN.pop(key, None)
         _PROBE_BACKOFF.pop(key, None)
@@ -950,7 +914,7 @@ def _fill_or_warn(
         return
     # Both set — check mismatch
     if isinstance(current, (int, float)) and current > 0:
-        diff = abs(server_val - current) / max(abs(current), 1)
+        diff = abs(server_val - current) / abs(current)
         if diff > MISMATCH_THRESHOLD:
             logger.warning(
                 "[model-probe] %s.%s: config=%s but server reports %s "
