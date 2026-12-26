@@ -173,8 +173,30 @@ def _fit_to_budget(text: str, budget_tokens: int) -> str:
     tokens = count_tokens_approx(text)
     if tokens <= budget_tokens:
         return text
-    ratio = budget_tokens / max(tokens, 1)
-    return text[: int(len(text) * ratio)]
+    # Out of the middle: the start has the original task and the end the newest
+    # work, which nothing else in the compacted history repeats.
+    keep = int(len(text) * budget_tokens / max(tokens, 1))
+    head = keep // 3
+    return text[:head] + _CUT_NOTE + text[len(text) - (keep - head):]
+
+
+_CUT_NOTE = "\n[... cut to fit the compaction budget ...]\n"
+_STAGE1_FAILED = ("[COMPACTION_ERROR: Stage 1 failed. Raw transcript omitted to prevent "
+                  "context poisoning.]")
+
+
+def _failed_summary(error: str, body: str, compacted: list[dict], config) -> dict:
+    """Stands in for the summary when the model could not write one.
+
+    *body* is what is known of the compacted part (the stage 1 draft, or the
+    transcript), cut to size: replacing it with the error alone lost the work.
+    """
+    budget = min(int(_ctx(config) * 0.15), _count_tokens_approx(compacted) // 3)
+    content = f"[SESSION SUMMARY ERROR: {error}]"
+    if body.strip() and budget > 0:
+        content += ("\nNot summarised; notes on the removed messages, cut to fit:\n"
+                    + _fit_to_budget(body, budget))
+    return {"role": "assistant", "content": content, "_compaction_marker": True}
 
 
 # ── Stage 1: Deep Analysis ──────────────────────────────────────────────────
@@ -230,7 +252,12 @@ async def _analyze_transcript(
         1024,
         _ctx(config) - output_budget - 500,
     )
-    user_text = _fit_to_budget("\n\n".join(user_parts), input_budget)
+    # The old notes get at most 40%: cut as one text, they pushed the newest
+    # calls of the transcript out, and to_turn moves past those for good.
+    new_part = user_parts.pop()
+    old_part = _fit_to_budget("\n\n".join(user_parts), int(input_budget * 0.4)) if user_parts else ""
+    rest = input_budget - count_tokens_approx(old_part)
+    user_text = "\n\n".join(p for p in (old_part, _fit_to_budget(new_part, rest)) if p)
 
     from agent import prompt_compiler
     messages = [
@@ -261,7 +288,7 @@ async def _analyze_transcript(
         prefix = ""
         if prev_round is not None:
             prefix = prev_round.knowledge_draft.rstrip() + "\n\n"
-        return prefix + "[COMPACTION_ERROR: Stage 1 failed. Raw transcript omitted to prevent context poisoning.]"
+        return prefix + _STAGE1_FAILED
 
 
 def _looks_complete(text: str) -> bool:
@@ -729,7 +756,7 @@ async def compact(
     if not to_compact:
         return _truncate_tool_results_in(messages, max_chars=2000)
 
-    transcript_text = _render_transcript(to_compact)
+    rendered = transcript_text = _render_transcript(to_compact)
 
     # Protect technical entities (file paths, hex values, error codes) so the
     # Stage-1 LLM preserves them verbatim rather than paraphrasing them away.
@@ -765,17 +792,20 @@ async def compact(
         result = list(hard_rules_msgs)
         result.extend(system_msgs)
         result.extend(pinned_user)
-        result.append({"role": "assistant",
-                       "content": f"[SESSION SUMMARY UNAVAILABLE: {type(e).__name__}]",
-                       "_compaction_marker": True})
+        result.append(_failed_summary(f"stage 1 {type(e).__name__}", rendered, to_compact, config))
         result.extend(_truncate_tool_results_in(verbatim, max_chars=2000))
-        return result
+        return _ensure_user_turn(result, messages)
     # Strip entity markers before saving to Tier-2 facts and feeding Stage 2.
     if _entities:
         knowledge_draft = _protector.unprotect_text(knowledge_draft)
 
     # Stage 2
+    stage1_ok = not knowledge_draft.endswith(_STAGE1_FAILED)
     try:
+        if not stage1_ok:
+            # There is nothing to compress; a summary of the error message
+            # would pass for a summary of the work.
+            raise CompactionError("stage 1 failed")
         facts, summary, q_view = await _synthesize_summary(
             knowledge_draft, config, client
         )
@@ -785,8 +815,17 @@ async def compact(
         # way stage 1's did.
         logger.warning("compact: stage 2 failed (%s), falling back to error summary: %s",
                        type(e).__name__, e)
-        error_msg = {"role": "assistant", "content": f"[SESSION SUMMARY ERROR: {e}]",
-                     "_compaction_marker": True}
+        if stage1_ok and facts_store is not None:
+            # The draft is the expensive half and it is done: keep it for
+            # recall_facts and for the next round to build on.
+            try:
+                facts_store.new_round(from_turn=from_turn, to_turn=to_turn,
+                                      knowledge_draft=knowledge_draft, summary="", q_view="",
+                                      facts={}, prev=prev_round)
+            except Exception:
+                logger.warning("compact: could not save the draft", exc_info=True)
+        error_msg = _failed_summary(str(e), knowledge_draft if stage1_ok else rendered,
+                                    to_compact, config)
         result = list(hard_rules_msgs)
         result.extend(system_msgs)
         result.extend(pinned_user)

@@ -347,10 +347,8 @@ class TestCompactionRobustness:
         )
 
         assert len(result) == len(messages)
-        assert (
-            result[0]["content"]
-            == "[SESSION SUMMARY ERROR: stage 2 call failed: LLM error]"
-        )
+        assert result[0]["content"].startswith(
+            "[SESSION SUMMARY ERROR: stage 2 call failed: LLM error]")
 
     async def test_verbatim_tail_does_not_start_with_orphan_tool(self, cfg, tmp_path):
         """If the verbatim window would begin on a tool result whose assistant
