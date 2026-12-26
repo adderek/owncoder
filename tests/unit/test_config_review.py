@@ -129,3 +129,17 @@ def test_reload_reports_typos(files):
     files[0].write_text("models:\n  a: {modle: m}\n")
     ok, msg = reload_models(c)
     assert ok and "models.a.modle" in msg
+
+
+def test_weak_model_settings_from_the_environment(monkeypatch):
+    """An A/B run switches these per arm without a config file."""
+    from agent.config import Config
+    from agent.config.loader import _apply_env_overrides
+    monkeypatch.setenv("AGENT_TIER_PROMPT_OVERLAY", "local")
+    monkeypatch.setenv("AGENT_PURPOSE_SCAFFOLD", "on")
+    monkeypatch.setenv("AGENT_COMPACTION_TAIL_FRACTION", "0")
+    cfg = Config()
+    _apply_env_overrides(cfg)
+    assert cfg.agent.tier_prompt_overlay == "local"
+    assert cfg.loop_guard.purpose_scaffold == "on"
+    assert cfg.llm.compaction_tail_fraction == 0.0

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 from agent.security import tree_read
@@ -646,7 +647,21 @@ def _ensure_user_turn(result: list[dict], messages: list[dict]) -> list[dict]:
     return result + [dict(last_user)]
 
 
-async def compact(
+async def compact(messages: list[dict], config: "Config", client: "AsyncOpenAI",
+                  *args, **kwargs) -> list[dict]:
+    """_compact() with one audit line per pass, so a finished run can be asked how
+    often it compacted and what that freed."""
+    from agent.security import audit
+    start = time.monotonic()
+    result = await _compact(messages, config, client, *args, **kwargs)
+    audit.record("compact", messages_before=len(messages), messages_after=len(result),
+                 tokens_before=_count_tokens_approx(messages),
+                 tokens_after=_count_tokens_approx(result),
+                 duration_ms=int((time.monotonic() - start) * 1000))
+    return result
+
+
+async def _compact(
     messages: list[dict],
     config: "Config",
     client: "AsyncOpenAI",

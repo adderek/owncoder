@@ -450,3 +450,15 @@ class TestCheckGoalDrift:
         cfg.model_entries = {}
         out = await _check_goal_drift("original goal", "current q", cfg, MagicMock())
         assert out is None
+
+
+async def test_each_pass_leaves_an_audit_line(cfg, monkeypatch):
+    from agent.security import audit
+    seen = []
+    monkeypatch.setattr(audit, "record", lambda event, **f: seen.append((event, f)))
+    client = _client_returning("draft", "<facts>{}</facts><summary>s</summary><q>q</q>")
+    messages = _mk_messages()
+    result = await compact(messages, cfg, client, keep_last=2)
+    (event, f), = [x for x in seen if x[0] == "compact"]
+    assert f["messages_before"] == len(messages) and f["messages_after"] == len(result)
+    assert f["tokens_after"] < f["tokens_before"]
