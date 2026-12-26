@@ -111,7 +111,7 @@ def test_http_resume_offers_and_restores(agent, tmp_path):
     none → the page gets an offer; accepting it re-applies the pins."""
     import asyncio
     import threading
-    from agent.ui.http_loop import _HttpUI
+    from agent.ui.http.state import _HttpUI
 
     _apply_model(agent, "review=small")
     saved = Session(id="s1", model_setup=mp.capture(agent.config))

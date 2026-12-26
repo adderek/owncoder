@@ -12,7 +12,7 @@ import asyncio
 
 import pytest
 
-from agent.ui.http_loop import _HttpUI
+from agent.ui.http.state import _HttpUI
 
 
 class _FakeServer:

@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from agent.ui.http import page as http_page
 
 MD_JS = Path(__file__).resolve().parents[2] / "ui" / "static" / "md.js"
 
@@ -291,13 +292,13 @@ def test_esc_tolerates_missing_values():
 def test_both_http_uis_serve_md_js():
     from agent.ui import http_loop, http_sidecar
 
-    assert "/static/md.js" in http_loop._STATIC_ASSETS
+    assert "/static/md.js" in http_page._STATIC_ASSETS
     assert "/static/md.js" in http_sidecar._STATIC_ASSETS
     # …and reference it, or the browser never loads the renderer.
-    assert "/static/md.js" in http_loop._PAGE
+    assert "/static/md.js" in http_page._PAGE
     assert "/static/md.js" in http_sidecar._SIDECAR_PAGE
     # md.js must be loaded before app.js, which calls renderMd at definition time.
-    assert http_loop._PAGE.index("/static/md.js") < http_loop._PAGE.index("/static/app.js")
+    assert http_page._PAGE.index("/static/md.js") < http_page._PAGE.index("/static/app.js")
 
 
 def test_the_sidecar_no_longer_carries_its_own_renderer():

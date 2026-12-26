@@ -24,10 +24,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from agent.ui.http_loop import (
-    _agent_config, _configure_tool_summary, _EventBus, _args_full, _args_preview,
-    _bind_server, _tool_summary,
-)
+from agent.ui import tool_summary as _tool_summary
+from agent.ui.http.bus import _EventBus
+from agent.ui.http.serve import _bind_server
+from agent.ui.http.util import _agent_config, _configure_tool_summary, _args_full, _args_preview
 
 if TYPE_CHECKING:
     from agent.ui_server import UIServerProtocol

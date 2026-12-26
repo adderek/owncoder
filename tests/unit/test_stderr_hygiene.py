@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from agent.ui.http import handler as http_handler
 from agent import ui_notice
 from agent.ui_server.quiet_http import QuietThreadingHTTPServer
 
@@ -86,8 +87,8 @@ def _handler_instance(make, ui):
 def test_http_loop_json_swallows_broken_pipe():
     from agent.ui import http_loop
 
-    inst = _handler_instance(http_loop._make_handler, object())
-    logger, handler = _capture("agent.ui.http_loop")
+    inst = _handler_instance(http_handler._make_handler, object())
+    logger, handler = _capture("agent.ui.http.handler")
     try:
         inst._json({"a": 1})          # must not raise
         inst._bytes(b"x", "text/html")
@@ -217,7 +218,7 @@ def test_notice_backlog_is_bounded():
 # ---------------------------------------------------------------------------
 
 def test_bus_holds_events_until_a_browser_connects():
-    from agent.ui.http_loop import _EventBus
+    from agent.ui.http.bus import _EventBus
 
     bus = _EventBus()
     bus.publish({"type": "sys", "text": "held"}, hold=True)

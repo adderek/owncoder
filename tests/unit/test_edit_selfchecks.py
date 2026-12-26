@@ -17,11 +17,11 @@ from pathlib import Path
 
 import pytest
 
+from agent.tests._test_helpers import web_source
 from agent.core import markers, turn_guards
 
 APP_JS_PATH = Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
-TURN_PY = (Path(__file__).resolve().parents[2] / "core" / "turn.py").read_text(encoding="utf-8")
-HTTP_LOOP = (Path(__file__).resolve().parents[2] / "ui" / "http_loop.py").read_text(encoding="utf-8")
+HTTP_LOOP = web_source()
 
 
 @pytest.fixture(autouse=True)
@@ -101,13 +101,43 @@ class TestRepeatHint:
 
 
 class TestUiShowsTheReply:
-    def test_turn_sends_what_the_model_received(self):
-        """The record carries the guard-annotated text, not the raw result."""
-        assert '"delivered": _delivered(i),' in TURN_PY
-        i = TURN_PY.index("def _delivered(")
-        body = TURN_PY[i:i + 600]
-        assert "_batch_results[i] != _batch_raw[i]" in body
-        assert "_batch_results, _batch_raw = list(patched_results)" in TURN_PY
+    async def test_the_record_carries_what_the_model_received(self, monkeypatch, tmp_path):
+        """The guard-annotated text, not the raw result; None when nothing was added."""
+        from types import SimpleNamespace as NS
+
+        import agent.core.turn as turn
+        from agent.config import Config
+
+        refused = json.dumps({"error": "atomic_rollback", "errors": [
+            {"chunk_index": 0, "kind": "delta_exceeds_tolerance", "detail": "x"}]})
+
+        def call(i):
+            return NS(id=f"c{i}", function=NS(name="edit_file", arguments=json.dumps(
+                {"path": "a.js", "try": i})))
+
+        answers = [NS(content=None, tool_calls=[call(1)]), NS(content=None, tool_calls=[call(2)]),
+                   NS(content="done", tool_calls=None)]
+        sent, records = [], []
+
+        async def create(**kw):
+            sent.append(kw["messages"])
+            return NS(choices=[NS(message=answers.pop(0), finish_reason="stop")], usage=None)
+
+        async def execute(tc, config=None):
+            return refused
+
+        monkeypatch.setattr(turn, "execute_tool", execute)
+        cfg = Config()
+        cfg.tools.working_dir = str(tmp_path)
+        cfg.llm.narration_fallback = False
+        await turn.run_turn([{"role": "user", "content": "go"}], cfg,
+                            NS(chat=NS(completions=NS(create=create))),
+                            on_tool_record=records.append)
+        assert records[0]["delivered"] is None
+        assert "_error_hint" in records[1]["delivered"]
+        assert records[1]["result"] == refused
+        read = [m["content"] for m in sent[2] if m.get("tool_call_id") == "c2"]
+        assert read == [records[1]["delivered"]]
 
     def test_event_carries_it_only_for_failed_calls(self):
         i = HTTP_LOOP.index('"to_model":')

@@ -14,6 +14,7 @@ import time
 import pytest
 
 from agent.config import probe_cache
+from agent.tests._test_helpers import cfg as cfg  # fixture: isolated working dir
 
 
 @pytest.fixture(autouse=True)
@@ -115,21 +116,51 @@ class TestPrefetch:
 
 
 class TestTheProbesRunUnderThePrompts:
-    def test_the_warmup_starts_before_the_profile_check(self):
-        """The answers do not depend on the profile — only the choice made from
-        them does — so the probing belongs before the question, not after it."""
-        import importlib
-        import inspect
-        cli_main = importlib.import_module("agent.cli.main")
-        src = inspect.getsource(cli_main.main)
-        assert src.index("warmup.start(config)") < src.index("run_startup_profile_check(config")
-        assert src.index("run_startup_profile_check(config") < src.index("check_reachability(config)")
-
-    def test_the_warmup_is_collected_before_the_agent_is_built(self):
-        import inspect
-        from agent.cli.chat import cmd_chat
-        src = inspect.getsource(cmd_chat)
-        assert "warmup.join()" in src
+    def test_startup_runs_in_this_order(self, tmp_path):
+        """The probing does not depend on the profile answers, so it belongs
+        before the question; the agent needs it done, so it is collected first.
+        A real process: main() sets up module state other tests would inherit."""
+        import json
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        (tmp_path / "home").mkdir()
+        project = tmp_path / "proj"
+        (project / ".agent").mkdir(parents=True)
+        (project / ".agent" / ".initialized").touch()
+        (project / "agent.toml").write_text("[recovery]\nenabled = false\n")
+        code = """
+import json, sys
+import agent.config
+from agent.cli import warmup
+from agent.cli.main import main
+from agent.config import profile_detect
+from agent.core import agent as core
+seen = []
+def note(name, stop=False):
+    def f(*a, **k):
+        seen.append(name)
+        if stop:
+            print("ORDER " + json.dumps(seen))
+            sys.exit(0)
+    return f
+warmup.start = note("warmup")
+warmup.join = note("collected")
+profile_detect.run_startup_profile_check = note("profile")
+agent.config.check_reachability = note("probe")
+core.Agent = note("agent", stop=True)
+sys.argv = ["agent", "chat"]
+main()
+"""
+        package = Path(__file__).resolve().parents[2]
+        env = {**os.environ, "HOME": str(tmp_path / "home"), "PYTHONPATH": str(package.parent),
+               "AGENT_UI_MODE": "readline"}
+        out = subprocess.run([sys.executable, "-c", code], cwd=project, env=env, text=True,
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        lines = [x for x in out.stdout.splitlines() if x.startswith("ORDER ")]
+        assert lines, out.stdout + out.stderr
+        assert json.loads(lines[0][6:]) == ["warmup", "profile", "probe", "collected", "agent"]
 
     def test_it_says_nothing_on_the_way(self):
         """A background thread printing over a prompt makes both unreadable."""
@@ -157,20 +188,34 @@ class TestTheProbesRunUnderThePrompts:
 
 
 class TestEnrichmentIsOffTheCriticalPath:
-    def test_startup_does_not_wait_for_it(self):
-        import inspect
-        from agent.config.loader import check_reachability
-        src = inspect.getsource(check_reachability)
-        assert "start_enrichment(config)" in src
-        assert "enrich_model_entries(config)" not in src
+    def test_startup_does_not_wait_for_it(self, monkeypatch):
+        from agent.config import Config, loader, model_probe
+        started = []
+        monkeypatch.setattr(loader, "_probe_models", lambda *a, **k: None)
+        monkeypatch.setattr(model_probe, "start_enrichment", started.append)
+        monkeypatch.setattr(model_probe, "enrich_model_entries",
+                            lambda cfg: pytest.fail("enrichment ran inline"))
+        config = Config()
+        config.parallel.decision.verify_on_startup = True
+        loader.check_reachability(config)
+        assert started == [config]
 
-    def test_the_first_turn_does(self):
+    async def test_the_first_turn_does(self, cfg, monkeypatch):
         """It refines the ctx window this turn is budgeted against."""
-        import inspect
-        from agent.core.agent import Agent
-        src = inspect.getsource(Agent.chat)
-        assert "join_enrichment()" in src
-        assert "turn_id == 1" in src
+        import agent.core.agent as core
+        from agent.config import model_probe
+        seen = []
+
+        async def run_turn(messages, *a, **k):
+            seen.append("turn")
+            return "ok", messages + [{"role": "assistant", "content": "ok"}]
+
+        monkeypatch.setattr(model_probe, "join_enrichment", lambda *a, **k: seen.append("join"))
+        monkeypatch.setattr(core, "run_turn", run_turn)
+        agent = core.Agent(cfg)
+        await agent.chat("one")
+        await agent.chat("two")
+        assert seen == ["join", "turn", "turn"]
 
     def test_a_hung_probe_does_not_hold_the_turn(self):
         from agent.config import model_probe

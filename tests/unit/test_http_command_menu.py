@@ -6,7 +6,8 @@ as not being reachable.
 """
 from pathlib import Path
 
-from agent.ui.http_loop import _PAGE, _TERMINAL_ONLY, _slash_catalog
+from agent.ui.http.page import _PAGE
+from agent.ui.http.slash import _TERMINAL_ONLY, _slash_catalog
 from agent.ui.slash import _GROUP_ORDER, _GROUPS, _PRESETS, _SLASH_COMMANDS
 
 APP_JS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"

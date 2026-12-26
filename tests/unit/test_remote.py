@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from agent.ui.http import state as http_state
+from agent.ui.http import access as http_access
 from agent.config import loader
 from agent.config.models import Config, RemoteHostConfig
 from agent.tools.remote import main as rmain, ssh
@@ -353,8 +355,8 @@ def test_ui_cannot_touch_unlisted_or_disabled_hosts(wired):
 def test_http_endpoints(wired, monkeypatch):
     from agent.ui import http_loop
     c, h, _ = wired
-    monkeypatch.setattr(http_loop, "_agent_config", lambda server: c)
-    ui = http_loop._HttpUI.__new__(http_loop._HttpUI)
+    monkeypatch.setattr(http_access, "_agent_config", lambda server: c)
+    ui = http_state._HttpUI.__new__(http_state._HttpUI)
     ui.server = None
     assert ui.remote_info()["hosts"][0]["name"] == "lab"
     assert ui.remote_action({"action": "check", "name": "lab"}) == {"ok": True, "msg": "lab: connect OK"}

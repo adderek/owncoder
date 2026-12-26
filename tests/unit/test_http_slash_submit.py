@@ -12,8 +12,10 @@ from pathlib import Path
 
 import pytest
 
+from agent.tests._test_helpers import web_source
 from agent.ui import http_loop
-from agent.ui.http_loop import _LIVE_SLASH, _HttpUI, _known_slash
+from agent.ui.http.slash import _LIVE_SLASH, _known_slash
+from agent.ui.http.state import _HttpUI
 
 APP_JS = Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
 
@@ -119,8 +121,8 @@ class TestServer:
 
     def test_live_commands_are_all_handled(self):
         from agent.ui.slash_shared import SHARED
-        src = Path(http_loop.__file__).read_text(encoding="utf-8")
-        body = src[src.index("async def _handle_slash"):src.index("async def http_loop(")]
+        src = web_source()
+        body = src[src.index("async def _handle_slash"):]
         for name in _LIVE_SLASH - set(SHARED):
             assert f'"{name}"' in body, name
 

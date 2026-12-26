@@ -1,6 +1,8 @@
 """The 403 for a failed Origin/Host check names the --allow-host value that fixes it."""
 from types import SimpleNamespace as NS
 
+from agent.ui.http import serve as http_serve
+from agent.tests._test_helpers import web_source
 from agent.ui_server.auth import origin_host_error, validate_origin_host
 
 
@@ -39,12 +41,12 @@ def test_own_ips_are_non_loopback_ip_literals(monkeypatch):
     monkeypatch.setattr("agent.ui_server.tls.local_names",
                         lambda extra=None: ["127.0.0.1", "::1", "localhost", "fractal",
                                             "192.168.31.42", "172.17.0.1"])
-    assert http_loop._own_ips() == ["192.168.31.42", "172.17.0.1"]
+    assert http_serve._own_ips() == ["192.168.31.42", "172.17.0.1"]
 
 
 def test_lan_ip_allow_list_is_wired_for_wildcard_bind():
     import inspect
     from agent.ui import http_loop
-    src = inspect.getsource(http_loop)
+    src = web_source()
     assert '_lan_ips = _own_ips() if host in ("0.0.0.0", "") else []' in src
     assert "_extra_hosts += [ip for ip in _lan_ips" in src

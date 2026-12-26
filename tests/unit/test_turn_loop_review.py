@@ -163,7 +163,7 @@ async def test_text_left_over_from_a_turn_reaches_the_next_one(agent_in, monkeyp
 
 
 def test_http_text_sent_during_a_slash_command_is_queued_as_a_prompt():
-    from agent.ui.http_loop import _HttpUI
+    from agent.ui.http.state import _HttpUI
     ui = SimpleNamespace(pending_ask=None, busy=True, chat_task=None, server=MagicMock(),
                          loop=SimpleNamespace(call_soon_threadsafe=lambda f, *a: f(*a)),
                          prompt_queue=asyncio.Queue())

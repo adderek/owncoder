@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from agent.ui.http_loop import _PAGE, _HttpUI
+from agent.ui.http.page import _PAGE
+from agent.ui.http.state import _HttpUI
 
 _STATIC = Path(__file__).resolve().parents[2] / "ui" / "static"
 APP_JS = (_STATIC / "app.js").read_text(encoding="utf-8")

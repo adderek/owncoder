@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from agent.ui.http import transcript as http_transcript
 from agent.memory import session as session_mod
 from agent.ui import http_loop
 from agent.memory.qa_log import QALogger
@@ -136,7 +137,7 @@ class TestStyled:
 
 
 def _make_ui(session=None):
-    from agent.ui.http_loop import _HttpUI
+    from agent.ui.http.state import _HttpUI
     loop = asyncio.new_event_loop()
     try:
         return _HttpUI(object(), session, loop)
@@ -278,7 +279,7 @@ class TestReplayShowsWhatEachRoundChanged:
         _capture("r1", 1, changeset=_changeset(files=[_file("a.py", added=2)]))
 
         messages = self._messages("unrelated", "done")
-        http_loop._attach_qa("r1", messages)
+        http_transcript._attach_qa("r1", messages)
 
         assert "changeset" not in messages[0]
         assert [f["path"] for f in messages[1]["changeset"]["files"]] == ["a.py"]
@@ -289,7 +290,7 @@ class TestReplayShowsWhatEachRoundChanged:
         _capture("r2", 1, changeset=_changeset(files=[_file("a.py", added=2)]))
 
         messages = self._messages("a summary that replaced the original turns")
-        http_loop._attach_qa("r2", messages)
+        http_transcript._attach_qa("r2", messages)
 
         assert "changeset" not in messages[0]
 
@@ -300,7 +301,7 @@ class TestReplayShowsWhatEachRoundChanged:
         _capture("r3", 2, changeset=_changeset(files=[_file("second.py", added=1)]))
 
         messages = self._messages("done", "done")
-        http_loop._attach_qa("r3", messages)
+        http_transcript._attach_qa("r3", messages)
 
         assert [f["path"] for f in messages[0]["changeset"]["files"]] == ["first.py"]
         assert [f["path"] for f in messages[1]["changeset"]["files"]] == ["second.py"]
@@ -310,14 +311,14 @@ class TestReplayShowsWhatEachRoundChanged:
         _capture("r4", 1)
 
         messages = self._messages("done")
-        http_loop._attach_qa("r4", messages)
+        http_transcript._attach_qa("r4", messages)
 
         assert "changeset" not in messages[0]
 
     def test_a_session_with_no_qa_log_is_left_alone(self, tmp_path, monkeypatch):
         monkeypatch.setattr(session_mod, "_session_dir", tmp_path)
         messages = self._messages("done")
-        http_loop._attach_qa("nope", messages)
+        http_transcript._attach_qa("nope", messages)
 
         assert messages == [{"role": "assistant", "content": "done"}]
 
@@ -403,7 +404,7 @@ class TestReconnectKeepsTheFileLists:
         same attachment the preview pane gets — this was missed when replay was
         first restored, leaving reconnects without file lists."""
         import inspect
-        from agent.ui.http_loop import _HttpUI
+        from agent.ui.http.state import _HttpUI
 
         src = inspect.getsource(_HttpUI.state)
         assert "_attach_qa(self.session.id, messages)" in src
@@ -465,13 +466,13 @@ class TestSessionRollup:
             {"role": "assistant", "content": "one", "changeset": {"files": [{"path": "a.py"}]}},
             {"role": "assistant", "content": "two", "changeset": {"files": [{"path": "b.py"}]}},
         ]
-        http_loop._attach_session_rollup(messages, {"line": "session: 2 files changed"})
+        http_transcript._attach_session_rollup(messages, {"line": "session: 2 files changed"})
         assert "rollup" not in messages[0]["changeset"]
         assert messages[1]["changeset"]["rollup"]["line"] == "session: 2 files changed"
 
     def test_no_rollup_changes_nothing(self):
         messages = [{"role": "assistant", "changeset": {"files": []}}]
-        http_loop._attach_session_rollup(messages, None)
+        http_transcript._attach_session_rollup(messages, None)
         assert "rollup" not in messages[0]["changeset"]
 
 

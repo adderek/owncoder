@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from agent.ui.http import transcript as http_transcript
 from agent.memory import session as session_mod
 from agent.memory.qa_log import read_history_sync
 from agent.ui import http_loop
@@ -62,7 +63,7 @@ class TestAttachQa:
         _turn("t", 1, "do it", "done", _iso(10, 2), duration=120.0)
         msgs = [{"role": "user", "content": "do it"},
                 {"role": "assistant", "content": "done"}]
-        http_loop._attach_qa("t", msgs)
+        http_transcript._attach_qa("t", msgs)
         assert msgs[0]["ts"] == _ms(10, 0)          # answer time minus duration
         assert msgs[1]["ts"] == _ms(10, 2)
 
@@ -72,7 +73,7 @@ class TestAttachQa:
         msgs = [{"role": "compaction", "content": "[SESSION SUMMARY]"},
                 {"role": "user", "content": "next"},
                 {"role": "assistant", "content": "next answer"}]
-        http_loop._attach_qa("c", msgs)
+        http_transcript._attach_qa("c", msgs)
         assert [(m["role"], m["content"]) for m in msgs] == [
             ("user", "original ask"), ("assistant", "original answer"),
             ("compaction", "[SESSION SUMMARY]"),
@@ -85,7 +86,7 @@ class TestAttachQa:
         _turn("r", 2, "kept", "kept answer", _iso(9, 30))
         msgs = [{"role": "user", "content": "kept"},
                 {"role": "assistant", "content": "kept answer"}]
-        http_loop._attach_qa("r", msgs)
+        http_transcript._attach_qa("r", msgs)
         assert [m["content"] for m in msgs] == ["kept", "kept answer"]
 
 

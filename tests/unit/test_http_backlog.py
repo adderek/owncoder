@@ -11,7 +11,8 @@ import asyncio
 
 import pytest
 
-from agent.ui.http_loop import _HttpUI, _PAGE
+from agent.ui.http.page import _PAGE
+from agent.ui.http.state import _HttpUI
 
 
 class _FakeServer:

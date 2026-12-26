@@ -8,13 +8,13 @@ heal has to put that schema in front of the agent.
 import json
 from pathlib import Path
 
+from agent.tests._test_helpers import web_source
 from agent.core import self_heal
-from agent.ui.http_loop import _HttpUI
+from agent.ui.http.state import _HttpUI
 
 APP_JS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
           ).read_text(encoding="utf-8")
-HTTP_LOOP = (Path(__file__).resolve().parents[2] / "ui" / "http_loop.py"
-             ).read_text(encoding="utf-8")
+HTTP_LOOP = web_source()
 
 
 class _Tools:

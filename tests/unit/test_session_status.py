@@ -21,7 +21,7 @@ from agent.memory.session import (
     set_session_status,
     update_session_fields,
 )
-from agent.ui.http_loop import _HttpUI
+from agent.ui.http.state import _HttpUI
 
 
 @pytest.fixture(autouse=True)

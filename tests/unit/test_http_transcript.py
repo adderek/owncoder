@@ -7,7 +7,9 @@ assertion — the evidence outlived by the conclusion.
 import json
 from pathlib import Path
 
-from agent.ui.http_loop import _transcript
+from agent.ui.http import transcript as http_transcript
+from agent.tests._test_helpers import web_source
+from agent.ui.http.transcript import _transcript
 
 APP_JS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
           ).read_text(encoding="utf-8")
@@ -75,8 +77,7 @@ class TestShape:
 
 class TestBothEndpointsUseIt:
     def test_live_state_and_session_history_agree(self):
-        src = (Path(__file__).resolve().parents[2] / "ui" / "http_loop.py"
-               ).read_text(encoding="utf-8")
+        src = web_source()
         assert src.count("_transcript(") == 3      # definition + two call sites
 
 
@@ -188,7 +189,7 @@ class TestCollapsedRounds:
         monkeypatch.setattr("agent.memory.session.get_session_full_dir",
                             lambda sid: sdir)
         folded = {**self.FOLDED, "_tool_refs": [4]}
-        out = H._transcript([folded], sid="s1")
+        out = http_transcript._transcript([folded], sid="s1")
         call = [m for m in out if m.get("tool_calls")][0]["tool_calls"][0]
         assert call["id"] == "t4"
         assert "very/long/path/a.py" in call["args_full"]
@@ -235,8 +236,7 @@ class TestInjectedContext:
     def test_the_live_view_hears_about_them_too(self):
         """Same message, both views: the server publishes what it injects,
         with the same label the transcript replays."""
-        src = (Path(__file__).resolve().parents[2] / "ui" / "http_loop.py"
-               ).read_text(encoding="utf-8")
+        src = web_source()
         assert "on_injected_message=lambda kind, text: pub(" in src
         assert '{"type": "injected", "kind": kind, "text": text}' in src
 
@@ -316,6 +316,6 @@ class TestReasoningAfterCompaction:
             encoding="utf-8")
         monkeypatch.setattr("agent.memory.session.get_session_full_dir",
                             lambda sid: sdir)
-        out = H._transcript([{"role": "assistant", "content": "a",
+        out = http_transcript._transcript([{"role": "assistant", "content": "a",
                               "_reasoning_ref": 2}], sid="s2")
         assert out[0]["reasoning"] == "the long trace"

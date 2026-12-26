@@ -9,12 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from agent.ui.http_loop import _HttpUI, _rank_paths, _subsequence
+from agent.tests._test_helpers import web_source
+from agent.ui.http.state import _HttpUI
+from agent.ui.http.util import _rank_paths, _subsequence
 
 APP_JS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
           ).read_text(encoding="utf-8")
-HTTP_LOOP = (Path(__file__).resolve().parents[2] / "ui" / "http_loop.py"
-             ).read_text(encoding="utf-8")
+HTTP_LOOP = web_source()
 AT = APP_JS[APP_JS.index("let atHits = [];"):APP_JS.index("// ── Message history")]
 
 PATHS = ["agent/ui/http_loop.py", "agent/ui/static/app.js", "README.md",

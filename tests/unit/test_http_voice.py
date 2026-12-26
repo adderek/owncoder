@@ -14,11 +14,13 @@ from pathlib import Path
 
 import pytest
 
+from agent.tests._test_helpers import web_source
 from agent.config.models import UIConfig
-from agent.ui.http_loop import _HttpUI, _bind_server
+from agent.ui.http.serve import _bind_server
+from agent.ui.http.state import _HttpUI
 
 ROOT = Path(__file__).resolve().parents[2]
-HTTP_LOOP = (ROOT / "ui" / "http_loop.py").read_text(encoding="utf-8")
+HTTP_LOOP = web_source()
 APP_JS = (ROOT / "ui" / "static" / "app.js").read_text(encoding="utf-8")
 
 # The encoder is pure: slice it out of app.js and run it under node.

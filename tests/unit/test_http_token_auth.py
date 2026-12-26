@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
+from agent.ui.http import handler as http_handler
 from agent.ui import http_loop
 
 
@@ -29,7 +30,7 @@ class _FakeUI:
 @pytest.fixture()
 def ui_server():
     ui = _FakeUI()
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), http_loop._make_handler(ui))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), http_handler._make_handler(ui))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         yield srv.server_address[1], ui

@@ -42,3 +42,11 @@ def cfg(tmp_path):
     c.compile_prompts.auto_spawn = False
     c.compile_prompts.holdout_ratio = 0.0   # deterministic: always serve compiled arm
     return c
+
+
+def web_source() -> str:
+    """Source of the web UI's Python side, for tests that pin its wiring."""
+    from pathlib import Path
+    ui = Path(__file__).resolve().parents[1] / "ui"
+    return "\n".join(p.read_text(encoding="utf-8")
+                     for p in (ui / "http_loop.py", *sorted((ui / "http").glob("*.py"))))

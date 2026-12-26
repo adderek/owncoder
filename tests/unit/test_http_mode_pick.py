@@ -17,9 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.tests._test_helpers import web_source
 from agent.config import Config
 from agent.config.models import ModelEntry
-from agent.ui.http_loop import _PAGE, _HttpUI
+from agent.ui.http.page import _PAGE
+from agent.ui.http.state import _HttpUI
 
 _STATIC = Path(__file__).resolve().parents[2] / "ui" / "static"
 APP_JS = (_STATIC / "app.js").read_text(encoding="utf-8")
@@ -148,7 +150,7 @@ class TestPage:
         assert _render(None)["display"] == "none"
 
     def test_session_boundaries_reset_the_pick(self):
-        src = Path(__file__).resolve().parents[2].joinpath("ui", "http_loop.py").read_text()
+        src = web_source()
         for fn in ("def switch_session", "def start_new_session"):
             body = src[src.index(fn):]
             body = body[:body.index("\n    def ", 10)]

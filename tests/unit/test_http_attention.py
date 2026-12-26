@@ -6,7 +6,7 @@ title, the favicon and (opt-in) a desktop notification carry that state.
 """
 from pathlib import Path
 
-from agent.ui.http_loop import _PAGE
+from agent.ui.http.page import _PAGE
 
 APP_JS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
           ).read_text(encoding="utf-8")

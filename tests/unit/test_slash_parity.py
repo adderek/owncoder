@@ -10,7 +10,7 @@ import pytest
 
 import agent.ui.readline_loop as readline_loop
 from agent.config import Config
-from agent.ui.http_loop import _TERMINAL_ONLY
+from agent.ui.http.slash import _TERMINAL_ONLY
 from agent.ui.slash import _SLASH_COMMANDS
 from agent.ui.slash_shared import (
     SHARED, SlashContext, adopt_session_mode, run_shared, switch_session_mode)
@@ -22,7 +22,7 @@ TABLE = set(ALIASES)
 FRONT_ENDS = {
     "terminal": ("slash_mixin.py", "_run_slash", set()),
     # /clear is done by the page itself and never sent.
-    "browser": ("http_loop.py", "_handle_slash", {"/clear"}),
+    "browser": ("http/slash.py", "_handle_slash", {"/clear"}),
     "readline": ("readline_loop.py", "simple_loop", set(readline_loop._FULLSCREEN_ONLY)),
 }
 
@@ -105,7 +105,7 @@ def test_loading_a_session_moves_the_gate():
 
 
 def test_browser_session_switch_moves_the_gate():
-    from agent.ui.http_loop import _HttpUI
+    from agent.ui.http.state import _HttpUI
 
     agent, order = _Agent(), []
     agent._session_mode = "private"

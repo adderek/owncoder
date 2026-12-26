@@ -1,5 +1,5 @@
 """Tests for the HTTP-mode polish/sidecar additions:
-agent/metrics/model_calls.session_cost_usd, agent/ui/http_loop._HttpUI.diff_info,
+agent/metrics/model_calls.session_cost_usd, agent/ui/http_state._HttpUI.diff_info,
 agent/ui/http_sidecar._SidecarServer.chat fanout."""
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from types import SimpleNamespace as N
 
 import pytest
 
+from agent.ui.http import state as http_state
 from agent.metrics import model_calls as mc
 
 
@@ -53,7 +54,7 @@ def test_session_cost_usd_skips_unknown_model():
 # ---------------------------------------------------------------------------
 
 def _make_http_ui():
-    from agent.ui.http_loop import _HttpUI
+    from agent.ui.http.state import _HttpUI
 
     class _FakeServer:
         def get_ui_config(self, session_id=""):

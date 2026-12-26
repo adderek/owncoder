@@ -9,12 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.ui.http import slash as http_slash
+from agent.tests._test_helpers import web_source
 from agent.tools.analyze_asm import ASM_USAGE, parse_asm_args
 from agent.ui import http_loop
-from agent.ui.http_loop import _PAGE
+from agent.ui.http.page import _PAGE
 
-HTTP_LOOP = (Path(__file__).resolve().parents[2] / "ui" / "http_loop.py"
-             ).read_text(encoding="utf-8")
+HTTP_LOOP = web_source()
 
 
 class TestArgs:
@@ -50,7 +51,7 @@ class _Cfg:
 
 async def _run(cfg, arg):
     sent = []
-    await http_loop._run_analyze_asm(None, cfg, arg, sent.append)
+    await http_slash._run_analyze_asm(None, cfg, arg, sent.append)
     return sent
 
 

@@ -15,6 +15,8 @@ import httpx
 import openai
 import pytest
 
+from agent.ui.http import state as http_state
+from agent.ui.http import models as http_models
 from agent.config import Config
 from agent.core import token_stats
 from agent.core.streaming import _stream_response
@@ -252,13 +254,13 @@ class TestStreamingCapture:
 
 class TestHttpTranscript:
     def test_ref_exposed(self):
-        from agent.ui.http_loop import _transcript
+        from agent.ui.http.transcript import _transcript
         out = _transcript([{"role": "user", "content": "q"},
                            {"role": "assistant", "content": "a", "_tokstats_ref": 3}])
         assert out[-1]["tokstats_refs"] == [3]
 
     def test_record_rejects_bad_session_ids(self):
-        from agent.ui.http_loop import _tokstats_record
+        from agent.ui.http.transcript import _tokstats_record
         assert _tokstats_record("../../etc", 0) is None
         assert _tokstats_record("a/b", 0) is None
         assert _tokstats_record("", 0) is None
@@ -321,7 +323,7 @@ class TestRefsSurviveHistoryRewrites:
         assert out[0]["_tokstats_ref"] == [6, 7, 8]
 
     def test_transcript_dedupes_a_ref_on_two_messages(self):
-        from agent.ui.http_loop import _transcript
+        from agent.ui.http.transcript import _transcript
         out = _transcript([{"role": "user", "content": "q"},
                            {"role": "assistant", "content": "a", "_tokstats_ref": 1},
                            {"role": "assistant", "content": "b", "_tokstats_ref": 1}])
@@ -333,11 +335,11 @@ class TestHttpToggle:
         from agent.ui import http_loop
         cfg = Config()
         cfg.llm.base_url = base_url
-        monkeypatch.setattr(http_loop, "_agent_config", lambda server: cfg)
+        monkeypatch.setattr(http_models, "_agent_config", lambda server: cfg)
         events = []
         ui = NS(server=None, bus=NS(publish=events.append))
-        ui.token_stats_info = lambda: http_loop._HttpUI.token_stats_info(ui)
-        return http_loop._HttpUI, ui, cfg, events
+        ui.token_stats_info = lambda: http_state._HttpUI.token_stats_info(ui)
+        return http_state._HttpUI, ui, cfg, events
 
     def test_toggle_flips_config_and_publishes(self, monkeypatch):
         cls, ui, cfg, events = self._ui(monkeypatch)

@@ -9,13 +9,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.tests._test_helpers import web_source
 from agent.planning import plan as plan_mod
-from agent.ui.http_loop import _HttpUI, _PAGE
+from agent.ui.http.page import _PAGE
+from agent.ui.http.state import _HttpUI
 
 APP_JS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
           ).read_text(encoding="utf-8")
-HTTP_LOOP = (Path(__file__).resolve().parents[2] / "ui" / "http_loop.py"
-             ).read_text(encoding="utf-8")
+HTTP_LOOP = web_source()
 
 
 class _Server:

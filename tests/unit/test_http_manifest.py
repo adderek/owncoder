@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from agent.ui.http_loop import _MANIFEST, _PAGE, _icon_png
+from agent.tests._test_helpers import web_source
+from agent.ui.http.page import _MANIFEST, _PAGE, _icon_png
 
 HEAD = _PAGE[:_PAGE.index("</head>")]
-HTTP_LOOP = (Path(__file__).resolve().parents[2] / "ui" / "http_loop.py"
-             ).read_text(encoding="utf-8")
+HTTP_LOOP = web_source()
 
 
 class TestManifest:

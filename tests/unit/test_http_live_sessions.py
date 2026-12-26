@@ -13,7 +13,8 @@ import pytest
 
 from agent.memory import session as msession
 from agent.ui import live_sessions
-from agent.ui.http_loop import _EventBus, _HttpUI
+from agent.ui.http.bus import _EventBus
+from agent.ui.http.state import _HttpUI
 from agent.ui_server import client_auth
 from agent.ui_server.client_auth import ClientRegistry, decisions_dir, write_decision
 

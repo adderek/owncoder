@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from agent.ui.http_loop import _result_preview
+from agent.tests._test_helpers import web_source
+from agent.ui.http.util import _result_preview
 
 APP_JS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
           ).read_text(encoding="utf-8")
@@ -120,7 +121,7 @@ class TestPreview:
 
 class TestHttpEvent:
     def test_the_event_is_published(self):
-        src = (UI / "http_loop.py").read_text(encoding="utf-8")
+        src = web_source()
         i = src.index("on_tool_record=lambda rec:")
         block = src[i:i + 400]
         assert '"type": "tool_io"' in block

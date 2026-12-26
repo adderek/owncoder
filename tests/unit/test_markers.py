@@ -101,7 +101,7 @@ class TestHarnessWriters:
 
 class TestDisplay:
     def test_transcript_hides_the_marker(self):
-        from agent.ui.http_loop import _transcript
+        from agent.ui.http.transcript import _transcript
         rows = _transcript([
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": markers.mark("[SESSION SUMMARY · round 3] {}"),

@@ -9,19 +9,20 @@ from pathlib import Path
 
 import pytest
 
-from agent.ui.http_loop import _TERMINAL_ONLY, _slash_catalog
+from agent.tests._test_helpers import web_source
+from agent.ui.http.slash import _TERMINAL_ONLY, _slash_catalog
 
 APP_JS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.js"
           ).read_text(encoding="utf-8")
-HTTP_LOOP = Path(__file__).resolve().parents[2] / "ui" / "http_loop.py"
+SLASH_PY = Path(__file__).resolve().parents[2] / "ui" / "http" / "slash.py"
 PALETTE = APP_JS[APP_JS.index("let slashCmds = null;"):
                  APP_JS.index("// ── Message history")]
 
 
 def _handler_source() -> str:
-    src = HTTP_LOOP.read_text(encoding="utf-8")
+    src = SLASH_PY.read_text(encoding="utf-8")
     i = src.index("async def _handle_slash")
-    return src[i:src.index("\nasync def ", i + 10)]
+    return src[i:]
 
 
 class TestCatalog:
@@ -52,7 +53,7 @@ class TestCatalog:
 
     def test_it_is_one_table_with_the_terminal_ui(self):
         """No second hand-maintained list to fall out of date."""
-        src = HTTP_LOOP.read_text(encoding="utf-8")
+        src = SLASH_PY.read_text(encoding="utf-8")
         i = src.index("def _slash_catalog")
         assert "_SLASH_COMMANDS" in src[i:i + 900]
         assert "from agent.ui.slash import" in src[i:i + 900]
@@ -60,7 +61,7 @@ class TestCatalog:
 
 class TestEndpoint:
     def test_the_route_exists(self):
-        src = HTTP_LOOP.read_text(encoding="utf-8")
+        src = web_source()
         assert 'elif self.path == "/api/slash":' in src
         assert '"commands": _slash_catalog()' in src
 

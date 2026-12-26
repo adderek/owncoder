@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.ui.http_loop import _PAGE
+from agent.ui.http.page import _PAGE
 
 APP_CSS = (Path(__file__).resolve().parents[2] / "ui" / "static" / "app.css"
            ).read_text(encoding="utf-8")
