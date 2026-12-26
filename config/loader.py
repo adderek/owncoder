@@ -48,6 +48,7 @@ def _apply_env_overrides(config: Config) -> None:
         "AGENT_TOOLS_ALLOW_SHELL": ("tools", "allow_shell"),
         "AGENT_TOOLS_SHELL_TIMEOUT": ("tools", "shell_timeout"),
         "AGENT_TOOLS_WORKING_DIR": ("tools", "working_dir"),
+        "AGENT_TOOLS_EDIT_VIEW": ("tools", "edit_view"),
         "AGENT_UI_MODE": ("ui", "mode"),
         "AGENT_ASM_ENABLED": ("asm", "enabled"),
         "AGENT_ASM_SPLITTER_CTX_TOKENS": ("asm", "splitter_ctx_tokens"),

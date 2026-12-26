@@ -53,12 +53,18 @@ def _rel(path: str) -> str | None:
     return os.path.normpath(path)
 
 
-def mark_edited(path: str) -> str:
-    """Note for an edit result when *path* was in the snapshot; once per file."""
+def mark_edited(path: str, partial: bool = False) -> str:
+    """Note for an edit result when *path* was in the snapshot; once per file.
+
+    *partial*: `current` shows only the lines around the change."""
     rel = _rel(path)
     if rel is None or rel not in _snapshot or rel in _noted:
         return ""
     _noted.add(rel)
+    if partial:
+        return (f"{rel} changed: its PROJECT SNAPSHOT copy is stale where `current` in this "
+                f"result shows lines — quote later anchors for those from the newest `current`. "
+                f"Its other lines keep their text; only their numbers may have moved.")
     return (f"{rel} changed: its PROJECT SNAPSHOT copy is now stale. `current` in "
             f"this result is the file now — quote later anchors from it, not the snapshot.")
 

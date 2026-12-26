@@ -221,6 +221,10 @@ class ToolsConfig:
     # Ranged read_file (start_line/end_line) is capped too: a one-line range of
     # a minified bundle is still megabytes. The cut note says how to continue.
     read_range_max_chars: int = 16_000
+    # What edit_file sends back after an edit of a file that read_file would serve
+    # whole: "whole" file, or "region" = the changed lines with context. A bigger
+    # file always gets the region.
+    edit_view: str = "whole"
     # Stage-scoped reads: when compaction is due, read_file results the task has
     # moved past (file changed since, superseded by a later read, or untouched
     # for release_idle_calls tool calls) become one-line stubs first. If that

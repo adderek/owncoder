@@ -41,15 +41,56 @@ def _run_post_check(cmd_template: str, fpath: Path, timeout: int) -> dict:
     return {"exit_code": proc.returncode, "output": output.strip()}
 
 
-_CURRENT_CONTEXT_LINES = 3
+_CURRENT_CONTEXT_LINES = 3          # bigger file: around each chunk
+_REGION_CONTEXT_LINES = 10          # small file with edit_view = "region"
+_REGION_MAX_FRACTION = 0.6          # region covers more than this: show the whole file
 
 
-def _current_view(content: str, vs: list, context: int = _CURRENT_CONTEXT_LINES) -> str:
-    """Numbered text of the file AFTER the edit: whole when small, else the
-    lines around each applied chunk.
+def _region_view_wanted() -> bool:
+    try:
+        from agent.tools.files.paths import _config as _files_config
+        return str(getattr(_files_config.tools, "edit_view", "whole")) == "region"
+    except Exception:
+        return False
 
-    Without it the only full copy of the file in context is one from before the
-    edit — an earlier read or the session-start snapshot — and the next anchor
+
+def _line_of(content: str, pos: int) -> int:
+    """0-based line holding offset *pos*, counted like str.splitlines() (which also
+    splits at form feeds and the like), because the view is numbered that way."""
+    return len((content[:pos] + "x").splitlines()) - 1
+
+
+def _changed_spans(content: str, vs: list, total: int, context: int) -> list[tuple[int, int]]:
+    """0-based [start, end) line ranges of *content* (after the edit) around each
+    chunk, merged where they touch."""
+    spans: list[tuple[int, int]] = []
+    delta = 0
+    for v in sorted(vs, key=lambda c: c.start):
+        at = v.start + delta
+        first = _line_of(content, at)
+        last = _line_of(content, at + max(0, len(v.replacement) - 1))
+        spans.append((max(0, first - context), min(total, last + 1 + context)))
+        delta += len(v.replacement) - (v.end - v.start)
+    merged: list[tuple[int, int]] = []
+    for s, e in spans:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _current_view(content: str, vs: list, context: int = _CURRENT_CONTEXT_LINES,
+                  region: bool = False) -> tuple[str, bool]:
+    """(numbered text of the file AFTER the edit, is it only a part of the file).
+
+    Whole when the file is small, else the lines around each applied chunk.
+    *region* asks for the part even of a small file: the rest of it is in the
+    context already, and sending it again after every edit was ~40 % of the
+    prompt tokens computed in a coding session.
+
+    Without any view the only full copy of the file in context is one from before
+    the edit — an earlier read or the session-start snapshot — and the next anchor
     gets quoted from that (eval add-function: 13 edits alternating between old
     and new text).
     """
@@ -57,31 +98,38 @@ def _current_view(content: str, vs: list, context: int = _CURRENT_CONTEXT_LINES)
     lines = content.splitlines()
     max_lines, max_chars = _read_limits()[:2]
     if len(lines) <= max_lines and len(content) <= max_chars:
-        return _window(lines, 0, len(lines), max_chars)[1]
+        whole = _window(lines, 0, len(lines), max_chars)[1]
+        if not region or not lines:
+            return whole, False
+        spans = _changed_spans(content, vs, len(lines), _REGION_CONTEXT_LINES)
+        if sum(e - s for s, e in spans) > _REGION_MAX_FRACTION * len(lines):
+            return whole, False
+        # Say what is left out: a bare "..." reads like a truncated file and
+        # invites a read_file of text the model already has.
+        parts: list[str] = []
+        at = 0
+        for s, e in spans:
+            if s > at:
+                parts.append(_unchanged(at, s))
+            parts.append(_window(lines, s, e, max_chars)[1])
+            at = e
+        if at < len(lines):
+            parts.append(_unchanged(at, len(lines)))
+        return "\n".join(parts), True
 
-    spans: list[tuple[int, int]] = []
-    delta = 0
-    for v in sorted(vs, key=lambda c: c.start):
-        first = content.count("\n", 0, v.start + delta)          # 0-based line
-        rep = v.replacement
-        n = max(1, rep.count("\n") + (0 if not rep or rep.endswith("\n") else 1))
-        spans.append((max(0, first - context), min(len(lines), first + n + context)))
-        delta += len(rep) - (v.end - v.start)
-    merged: list[tuple[int, int]] = []
-    for s, e in spans:
-        if merged and s <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
-        else:
-            merged.append((s, e))
-    parts: list[str] = []
+    parts = []
     budget = max_chars
-    for s, e in merged:
+    for s, e in _changed_spans(content, vs, len(lines), context):
         if budget <= 0:
             break
         text = _window(lines, s, e, budget)[1]
         parts.append(text)
         budget -= len(text)
-    return "\n...\n".join(parts)
+    return "\n...\n".join(parts), True
+
+
+def _unchanged(start: int, end: int) -> str:
+    return f"[line {end} unchanged]" if end - start == 1 else f"[lines {start + 1}-{end} unchanged]"
 
 
 @one_edit_at_a_time
@@ -183,6 +231,7 @@ def edit_file(
     applied: list[dict] = []
     post_checks: dict[str, dict] = {}
     current: dict[str, str] = {}
+    partial: set[str] = set()
     syntax_errors: dict[str, str] = {}
     by_file2: dict[str, list[_ValidatedChunk]] = {}
     for v in validated:
@@ -208,10 +257,6 @@ def edit_file(
         if rules.config.dry_run:
             continue
         _write_text(fpath, content)
-        try:
-            current[path] = _current_view(content, vs)
-        except Exception:
-            pass
         # Same check write_file makes. Without it an edit that broke the
         # indentation reported ok and the agent learned of it only from pytest.
         # Only an error this edit introduced: a file that did not parse before
@@ -227,6 +272,16 @@ def edit_file(
                     ast.parse(content)
                 except SyntaxError as e:
                     syntax_errors[path] = str(e)
+        try:
+            # Only a clean edit gets the short view: after a skipped chunk or a
+            # syntax error the model has to look at the file again anyway.
+            current[path], part = _current_view(
+                content, vs,
+                region=not errors and path not in syntax_errors and _region_view_wanted())
+            if part:
+                partial.add(path)
+        except Exception:
+            pass
         _log_edit("edit_file", path, "ok",
                   expect_rev=next((c.get("expect_rev") for c in chunks
                                    if isinstance(c, dict) and c.get("path") == path
@@ -247,7 +302,7 @@ def edit_file(
     if post_checks:
         result["post_check"] = post_checks
     if current:
-        # The file as it is now — quote the next anchor from here.
+        # The file (or its changed part) as it is now — quote the next anchor from here.
         result["current"] = current
     if syntax_errors:
         # Applied and written, so `applied`/`current` stay: the broken lines are
@@ -257,7 +312,7 @@ def edit_file(
             f"{p}: {e}" for p, e in syntax_errors.items()) + ". Use undo_file to revert."
     try:
         from agent.core.preload import mark_edited
-        notes = [n for n in (mark_edited(p) for p in sorted({a["path"] for a in applied})) if n]
+        notes = [n for n in (mark_edited(p, p in partial) for p in sorted({a["path"] for a in applied})) if n]
         if notes:
             result["note"] = " ".join(notes)
     except Exception:
