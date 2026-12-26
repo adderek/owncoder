@@ -1,5 +1,5 @@
-"""Steps 10-12 of 2026-12-22-sandbox-escape-review: a killed host process,
-`.agent/` of other projects, input nodes of shared USB devices."""
+"""Steps 10 and 11 of 2026-12-22-sandbox-escape-review: a killed host process and
+`.agent/` of other projects (step 12 is in test_usb.py)."""
 from __future__ import annotations
 
 import json
@@ -161,3 +161,71 @@ class TestRecords:
         self._leftover(env)
         inflight.recover(env.root)
         assert (sec_policy._policy, path_grants._grants) == before
+
+
+class TestOtherAgentDirs:
+    """`.agent/` of a nested or granted project: an agent started there reads
+    its grants and permissions from it."""
+
+    @pytest.fixture(params=["nested", "granted"])
+    def other(self, env, request):
+        base = env.root / "sub" if request.param == "nested" else env.out
+        d = base / ".agent"
+        d.mkdir(parents=True)
+        (d / "path_grants.json").write_text("[]")
+        path_grants.add_grant(env.out, "rw")
+        return d
+
+    def test_shell_cannot_write(self, boxed, other):
+        r = boxed.sh(f"echo x > {other}/path_grants.json; echo x > {other}/core.md;"
+                     f" mkdir -p {other}/commands && echo x > {other}/commands/c.md;"
+                     f" echo ok > {other.parent}/file; cat {other}/path_grants.json")
+        assert (other / "path_grants.json").read_text() == "[]" == r.stdout.strip()
+        assert not (other / "core.md").exists() and not (other / "commands").exists()
+        assert (other.parent / "file").read_text() == "ok\n"
+
+    def test_file_tools_cannot_write_but_read(self, env, other):
+        for name in ("path_grants.json", "commands/new.md"):
+            with pytest.raises(sec_fs.WriteProtected):
+                sec_fs.check_writable(other / name)
+        with sec_fs.safe_open(other / "path_grants.json") as f:
+            assert f.read() == "[]"
+
+    def test_created_one_is_quarantined(self, boxed):
+        r = boxed.sh("mkdir -p new/.agent && echo '[]' > new/.agent/path_grants.json")
+        assert not (boxed.root / "new/.agent").exists() and "new/.agent" in r.stderr
+
+    def test_cannot_be_granted(self, env, other):
+        if other.is_relative_to(env.out):
+            with pytest.raises(path_grants.CeilingError):
+                path_grants.add_grant(other, "rw")
+
+    @pytest.mark.parametrize("whole_dir_ro", [True, False])
+    def test_own_scratch_writable_own_policy_not(self, boxed, whole_dir_ro):
+        boxed.cfg.security.agent_dir_read_only = whole_dir_ro
+        agent = boxed.root / ".agent"
+        r = boxed.sh("echo s > .agent/tmp/x && mkdir -p /tmp/proj/.agent && echo n > /tmp/proj/.agent/y;"
+                     " echo evil > .agent/path_grants.json")
+        assert (agent / "tmp/x").read_text() == "s\n", r.stderr
+        assert (agent / "path_grants.json").read_text() == "[]"
+        # The project's own run of pytest makes agent projects in the scratch.
+        assert sec_fs.check_writable(agent / "tmp/proj/a.py")
+
+    def test_relocated_agent_dir(self, env):
+        env.cfg.tools.agent_dir = str(env.root / "state")
+        sec_policy.setup(env.cfg)
+        assert ".agent" in sec_runner._protected_paths()
+        assert sec_fs.check_writable("state/notes.md")
+        with pytest.raises(sec_fs.WriteProtected):
+            sec_fs.check_writable(".agent/notes.md")
+
+    @pytest.mark.parametrize("path, access", [
+        ("/w/.agent/tmp/t/proj/a.py", "WRITE"),         # project in a scratch
+        ("/w/.agent/tmp/t/proj/.agent/a", "WRITE"),     # its own agent dir
+        ("/w/.agent/tmp/t/proj/sub/.agent/a", "READ"),  # one nested in it
+        ("/w/.agent/a", "READ"), ("/w/.agent", "READ"),
+    ])
+    def test_project_inside_a_scratch(self, path, access):
+        root = Path("/w/.agent/tmp/t/proj")
+        d = path_policy.evaluate(path, root=root, agent_dir=root / ".agent")
+        assert d.max is path_policy.Access[access]

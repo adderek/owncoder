@@ -401,7 +401,11 @@ def _protected_paths() -> tuple[str, ...]:
     hand-maintained lists is how that hole opens.
     """
     from . import path_policy
-    return path_policy.project_readonly_names()
+    pol = policy.get()
+    # `.agent` is on the list as another project's directory; our own has its
+    # own bind (_agent_dir_ro) with the scratch writable on top.
+    return tuple(n for n in path_policy.project_readonly_names()
+                 if pol.root / n != pol.agent_dir)
 
 
 def _guarded_root_names(root: Path) -> set[str]:
@@ -602,6 +606,9 @@ def _scan(root: Path, sets: dict[str, tuple[list[str], list[Path]]],
         max_matches=mask_scan.effective_max_matches(
             getattr(cfg, "mask_scan_max_matches", mask_scan.DEFAULT_MAX_MATCHES)),
         match_absolute=match_absolute,
+        # `.agent` matches as another project's directory. Ours must be walked:
+        # with the whole-directory bind off, its files are bound one by one.
+        never_match={str(pol.agent_dir)},
     )
     if result.stats.incomplete:
         globs = [g for set_globs, _ in sets.values() for g in set_globs]

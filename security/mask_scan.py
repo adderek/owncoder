@@ -142,6 +142,7 @@ def scan(
     prune: "frozenset[str] | set[str] | None" = None,
     dir_sets: "frozenset[str] | set[str]" = frozenset(),
     match_absolute: bool = False,
+    never_match: "frozenset[str] | set[str]" = frozenset(),
 ) -> ScanResult:
     """Walk *root* once and match every glob set in *sets*.
 
@@ -153,6 +154,7 @@ def scan(
     ``stats.incomplete`` set when the time budget or the match limit ran out.
     *match_absolute* also tries each glob on the absolute path — for a tree
     that is itself part of a rule's path (a grant of ``~/.config``).
+    *never_match*: absolute directory paths no *dir_sets* glob applies to.
     """
     root_s = str(root)
     compiled = {
@@ -189,7 +191,7 @@ def scan(
                 for dn in dirnames:
                     rel = relbase + dn
                     hit = False
-                    for name, rx in dir_active:
+                    for name, rx in dir_active if f"{dirpath}/{dn}" not in never_match else ():
                         if (rx.match(dn) or rx.match(rel)
                                 or (match_absolute and rx.match(f"{dirpath}/{dn}"))):
                             matches[name].append(Path(dirpath, dn))

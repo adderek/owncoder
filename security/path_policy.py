@@ -89,6 +89,9 @@ class Rule:
     exact_only: bool = False
     hidden: bool = False
     no_override: bool = False
+    #: Matched only on what follows the last `.agent/tmp/` in the path: a
+    #: project that lives in some agent's scratch (its test runs) is ordinary.
+    outside_scratch: bool = False
 
 
 @dataclass(frozen=True)
@@ -175,6 +178,14 @@ _CONTROL_PLANE: tuple[Rule, ...] = (
          no_override=True),
     Rule("**/prompts/core.txt", Access.READ, "immutable core of the system prompt",
          no_override=True),
+    # The agent directory of any other project — nested here, or in a granted
+    # directory. An agent started there reads its grants, permissions, core
+    # prompt and session records from it, so a write is a grant in advance.
+    # Whole, not file by file as our own: nothing in this project's work
+    # writes there (that project's agent does, from its own host process).
+    # `<agent_dir>/**` in _HIDDEN is more specific and keeps our own out of it.
+    Rule("**/.agent/**", Access.READ, "another project's agent directory",
+         no_override=True, outside_scratch=True),
     # Other agents' configuration: writing it hijacks that agent, not this one,
     # which is someone else's session to lose. Raisable by an exact entry.
     Rule("**/.claude/**", Access.READ, "another agent's configuration"),
@@ -411,6 +422,15 @@ def _under(parent: Path, child: Path) -> bool:
     return child == parent or parent in child.parents
 
 
+_SCRATCH = "/.agent/tmp/"
+
+
+def _after_scratch(s: str) -> str:
+    """The part of *s* below the innermost agent scratch, or all of it."""
+    i = f"{s}/".rfind(_SCRATCH)
+    return s if i < 0 else s[i + len(_SCRATCH) - 1:]
+
+
 # ── Evaluation ─────────────────────────────────────────────────────────────
 
 def evaluate(path: str | Path, *, root: Path | None = None,
@@ -442,7 +462,7 @@ def evaluate(path: str | Path, *, root: Path | None = None,
         pattern = _expand(rule.pattern, agent_dir)
         if pattern is None:
             continue
-        if not _compile(pattern).match(s):
+        if not _compile(pattern).match(_after_scratch(s) if rule.outside_scratch else s):
             continue
         if rule.hidden:
             hidden = True
