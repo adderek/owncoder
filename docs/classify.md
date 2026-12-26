@@ -40,7 +40,7 @@ Invariants:
 - Outage: one failed call marks it down 30 s → one timeout per 30 s, not per call.
 - Verdict cache: 256 entries per process, keyed on tool + redacted args.
 - HTTP UI: hover the ✓/✗ mark of a tool fold → verdict tooltip (label, p, conf, action, distribution, backend:model, ms). Nothing shown until hovered; unclassified tools have no tooltip. Live turns only (not on session replay).
-- Log: `<agent_dir>/classify/verdicts.jsonl` (ts, tool, args[:4000] = what the classifier saw, probe, label, p, dist, confidence, mass, backend, model, ms, action; turn_health/answer_check also `state` = full probe input). = training data for a local classifier (Laya): teacher = backend:model, `action` approved/denied = user's own label. `log_verdicts: false` disables. Cache hits are logged again → dedupe on tool+args.
+- Log: `<agent_dir>/classify/verdicts.jsonl` (ts, tool, args clipped to 4000 chars, head + tail = what the classifier saw, probe, label, p, dist, confidence, mass, backend, model, ms, action; turn_health/answer_check also `state` = full probe input). = training data for a local classifier (Laya): teacher = backend:model, `action` approved/denied = user's own label. `log_verdicts: false` disables. Cache hits are logged again → dedupe on tool+args.
 
 ### Config
 

@@ -57,7 +57,8 @@ PERMISSION_MATCH_ARG: dict[str, str] = {
     "run_argv_bg": "argv",
     "build_project": "target",
     "run_tests": "suite",
-    # file tools — matched against the path argument, root-relative, glob only
+    # file tools — matched against every path of the call, normalised and
+    # root-relative, glob only
     "read_file": "path",
     "write_file": "path",
     "edit_file": "path",
@@ -116,43 +117,52 @@ class PermissionConfigError(ValueError):
 #
 # argv is matched as the joined command line, so `(?:^|[\s/])` catches both
 # `git` and `/usr/bin/git`, and also `bash -c "... git push --force"`.
+
+# Both shell tools: the same command in the background is the same action.
+_SHELL_TOOLS = "run_argv*"
+_RE = "re:"
+# Start of a command word: also after a shell separator inside `sh -c "…"`.
+_AT = r"(?:^|[\s/;&|(`])"
+# git with or without global options (`git -C dir push`, `git --no-pager push`).
+_GIT = r"git\s+(?:-.*?\s)?"
+
 _BUILTIN: tuple[tuple[str, str, str], ...] = (
     # (match, tool, reason)
-    (r"re:(?:^|[\s/])git\s+push\b.*(?:--force\b|--force-with-lease\b|(?<!-)-f\b|--mirror\b)",
-     "run_argv", "force-push overwrites remote history others may have pulled"),
-    (r"re:(?:^|[\s/])git\s+push\b.*(?:--delete\b|\s:\S)",
-     "run_argv", "deletes a remote branch"),
-    (r"re:(?:^|[\s/])git\s+(?:filter-branch|filter-repo)\b",
-     "run_argv", "rewrites history for every clone of this repo"),
-    (r"re:(?:^|[\s/])git\s+clean\b.*-\w*[fx]",
-     "run_argv", "deletes untracked files; git cannot get them back"),
-    (r"re:(?:^|[\s/])git\s+config\b.*(?:core\.hooksPath|alias\.|credential\.)",
-     "run_argv", "git config can install a hook or alias that runs later"),
-    (r"re:(?:^|[\s/])(?:sudo|doas|su)\b",
-     "run_argv", "runs as another user, outside every limit set for the agent"),
-    (r"re:(?:^|[\s/])(?:ssh|scp|sftp|rsync|telnet|nc|ncat|socat)\b",
-     "run_argv", "reaches another host directly, bypassing the gated web tools"),
-    (r"re:(?:^|[\s/])(?:curl|wget)\b",
-     "run_argv", "raw egress: no query gate, no secret scan, no rate limit"),
-    (r"re:(?:^|[\s/])(?:crontab|systemctl|launchctl|at)\b",
-     "run_argv", "installs something that keeps running after this session"),
+    (_RE + _AT + _GIT + r"push\b.*(?:--force\b|--force-with-lease\b|(?<!-)-f\b|--mirror\b)",
+     _SHELL_TOOLS, "force-push overwrites remote history others may have pulled"),
+    (_RE + _AT + _GIT + r"push\b.*(?:--delete\b|\s:\S)",
+     _SHELL_TOOLS, "deletes a remote branch"),
+    (_RE + _AT + _GIT + r"(?:filter-branch|filter-repo)\b",
+     _SHELL_TOOLS, "rewrites history for every clone of this repo"),
+    (_RE + _AT + _GIT + r"clean\b.*-\w*[fx]",
+     _SHELL_TOOLS, "deletes untracked files; git cannot get them back"),
+    (_RE + _AT + _GIT + r"config\b.*(?:core\.hooksPath|alias\.|credential\.)",
+     _SHELL_TOOLS, "git config can install a hook or alias that runs later"),
+    (_RE + _AT + r"(?:sudo|doas|su)\b",
+     _SHELL_TOOLS, "runs as another user, outside every limit set for the agent"),
+    (_RE + _AT + r"(?:ssh|scp|sftp|rsync|telnet|nc|ncat|socat)\b",
+     _SHELL_TOOLS, "reaches another host directly, bypassing the gated web tools"),
+    (_RE + _AT + r"(?:curl|wget)\b",
+     _SHELL_TOOLS, "raw egress: no query gate, no secret scan, no rate limit"),
+    (_RE + _AT + r"(?:crontab|systemctl|launchctl|at)\b",
+     _SHELL_TOOLS, "installs something that keeps running after this session"),
     # Lookaheads rather than alternation so the flags match in either order and
     # whether they are bundled (-rf), split (-r -f), or spelled out.
-    (r"re:(?:^|[\s/])rm\b(?=.*(?:-\w*r|--recursive))(?=.*(?:-\w*f|--force))",
-     "run_argv", "recursive force delete"),
-    (r"re:(?:^|[\s/])(?:npm|yarn|pnpm)\s+publish\b|"
-     r"(?:^|[\s/])cargo\s+publish\b|"
-     r"(?:^|[\s/])twine\s+upload\b|"
-     r"(?:^|[\s/])(?:docker|podman)\s+push\b|"
-     r"(?:^|[\s/])gh\s+release\s+create\b",
-     "run_argv", "publishes to a public registry; releases cannot be unpublished"),
-    (r"re:(?:^|[\s/])terraform\s+(?:apply|destroy)\b|"
-     r"(?:^|[\s/])kubectl\s+(?:apply|delete|drain)\b|"
-     r"(?:^|[\s/])aws\s+\S+\s+delete",
-     "run_argv", "changes live infrastructure"),
+    (_RE + _AT + r"rm\b(?=.*(?:-\w*r|--recursive))(?=.*(?:-\w*f|--force))",
+     _SHELL_TOOLS, "recursive force delete"),
+    (_RE + _AT + r"(?:npm|yarn|pnpm)\s+publish\b|"
+     + _AT + r"cargo\s+publish\b|"
+     + _AT + r"twine\s+upload\b|"
+     + _AT + r"(?:docker|podman)\s+push\b|"
+     + _AT + r"gh\s+release\s+create\b",
+     _SHELL_TOOLS, "publishes to a public registry; releases cannot be unpublished"),
+    (_RE + _AT + r"terraform\s+(?:apply|destroy)\b|"
+     + _AT + r"kubectl\s+(?:apply|delete|drain)\b|"
+     + _AT + r"aws\s+\S+\s+delete",
+     _SHELL_TOOLS, "changes live infrastructure"),
     ("", "schedule_task",
      "schedules work that runs when nobody is watching"),
-    (r"re:^\s*cmd:", "sleep_until",
+    (r"re:(?i)^\s*cmd\s*:", "sleep_until",
      "polls a shell command repeatedly while nobody is watching"),
     ("", "delete_command",
      "removes a saved command; nothing restores it"),
@@ -443,35 +453,113 @@ def reveal_hidden(text: str) -> str:
     return "".join(f"<U+{ord(c):04X}>" if _is_hidden(c) else c for c in text)
 
 
-def _primary_value(tool: str, args: dict) -> str | None:
-    """The string a rule's `match` is tested against, or None if there is none."""
+@dataclass(frozen=True)
+class _Subject:
+    """One thing a call acts on: a command line, a path, a URL.
+
+    The same target can be spelled many ways, so the two kinds of rule read it
+    differently. An ``ask``/``deny`` rule matches if *any* spelling matches; an
+    ``allow`` rule only counts against what the tool really touches (``exact``).
+    """
+    value: str                      # shown to the user, stored in session rules
+    exact: tuple[str, ...]
+    spellings: tuple[str, ...]
+
+
+def _path_subject(raw: str, config: "Config") -> _Subject:
+    """*raw* as the fs gate will resolve it, root-relative when inside the project."""
+    import os
+    from agent.security import policy
+    root = Path(config.tools.working_dir).resolve()
+    asked = Path(os.path.normpath(root / raw))
+    opened = root / raw
+    if policy.is_configured() and policy.get().root == root:
+        opened = policy.get().map_tmp(opened)      # /tmp/x is the scratch
+    real = Path(os.path.realpath(opened))
+
+    def rel(p: Path) -> str:
+        return str(p.relative_to(root)) if p.is_relative_to(root) else str(p)
+
+    exact = (rel(real), str(real))
+    return _Subject(rel(real), exact, (*exact, rel(asked), str(asked), raw))
+
+
+def _command_subject(value: str) -> _Subject:
+    """A command line, plus the same line without line breaks: the shell drops a
+    backslash-newline, and `.` in a rule's regex does not cross a plain one."""
+    flat = re.sub(r"[\r\n]+", " ", re.sub(r"\\\r?\n", "", value))
+    return _Subject(value, (value,), (value, flat))
+
+
+def _subjects(tool: str, args: dict, config: "Config") -> list[_Subject]:
+    """What a rule's `match` is tested against; empty if the call names nothing.
+    Several for an edit_file whose chunks touch several files."""
     key = PERMISSION_MATCH_ARG.get(tool)
     if key is None:
-        return None
+        return []
     value = args.get(key)
+    if tool in _PATH_ARG_TOOLS:
+        chunks = args.get("chunks")
+        raw = [value] + [c.get("path") for c in (chunks if isinstance(chunks, list) else [])
+                         if isinstance(c, dict)]
+        found = {}
+        for r in raw:
+            if r is not None:
+                subject = _path_subject(str(r), config)
+                old = found.get(subject.value)
+                if old is not None:     # one file under two names: keep both names
+                    subject = _Subject(subject.value, subject.exact,
+                                       old.spellings + subject.spellings)
+                found[subject.value] = subject
+        return list(found.values())
     if value is None:
-        return None
-    if isinstance(value, (list, tuple)):
+        return []
+    if key == "argv":
         # argv lists match as the command line a human would read.
-        return " ".join(str(v) for v in value)
-    return str(value)
+        return [_command_subject(" ".join(str(v) for v in value)
+                                 if isinstance(value, (list, tuple)) else str(value))]
+    text = " ".join(str(v) for v in value) if isinstance(value, (list, tuple)) else str(value)
+    return [_Subject(text, (text,), (text,))]
 
 
-def _matches(rule: "PermissionRule", tool: str, args: dict) -> bool:
+def target_paths(tool: str, args: dict, config: "Config") -> list[str]:
+    """Every file a file-tool call names, normalised (root-relative inside the
+    project). Empty for other tools."""
+    if tool not in _PATH_ARG_TOOLS:
+        return []
+    return [s.value for s in _subjects(tool, args, config)]
+
+
+def _primary_value(tool: str, args: dict, config: "Config") -> str | None:
+    """The call's subject(s) as one line for a human, or None if there is none."""
+    return ", ".join(s.value for s in _subjects(tool, args, config)) or None
+
+
+def _literal_match(value: str) -> str:
+    """A `match` that fits exactly *value*, whatever glob characters it holds."""
+    value = re.sub(r"([*?[])", r"[\1]", value)
+    return "[r]" + value[1:] if value.startswith("re:") else value
+
+
+def _matches(rule: "PermissionRule", tool: str, subject: _Subject | None) -> bool:
     if not fnmatch.fnmatch(tool, rule.tool):
         return False
     if not rule.match:
         return True
-    value = _primary_value(tool, args)
-    if value is None:
+    if subject is None:
         # The rule wants an argument this call does not carry: not a match.
         return False
+    values = subject.exact if rule.verdict == ALLOW else subject.spellings
     if rule.match.startswith("re:"):
         try:
-            return re.search(rule.match[3:], value) is not None
+            return any(re.search(rule.match[3:], v) for v in values)
         except re.error:
             return False
-    return fnmatch.fnmatch(value, rule.match)
+    pattern = rule.match
+    if tool in _PATH_ARG_TOOLS:
+        while pattern.startswith("./"):
+            pattern = pattern[2:]
+    return any(fnmatch.fnmatch(v, pattern) for v in values)
 
 
 def active_rules(config: "Config") -> list["PermissionRule"]:
@@ -553,12 +641,19 @@ def evaluate(tool: str, args: dict, config: "Config",
     if perms is None:
         return Decision(ALLOW)
     try:
-        for rule in active_rules(config):
-            if _matches(rule, tool, args):
-                return _escalate_hidden(Decision(rule.verdict, rule.reason, rule),
-                                        tool, args)
+        rules = active_rules(config)
         default = perms.default if perms.default in VERDICTS else ASK
-        return _escalate_hidden(Decision(default, "default policy"), tool, args)
+
+        def walk(subject: _Subject | None) -> Decision:
+            for rule in rules:
+                if _matches(rule, tool, subject):
+                    return Decision(rule.verdict, rule.reason, rule)
+            return Decision(default, "default policy")
+
+        # A call with several targets is as restricted as its worst one.
+        decision = max((walk(s) for s in _subjects(tool, args, config) or [None]),
+                       key=lambda d: VERDICTS.index(d.verdict))
+        return _escalate_hidden(decision, tool, args)
     except Exception:
         # Never fail open on an engine bug: ask when someone can answer,
         # deny when nobody can.
@@ -646,9 +741,14 @@ async def _auto_decide(tool: str, args: dict, config: "Config", decision: Decisi
     session auto mode.
     """
     from agent.classify.client import ClassifierUnavailable
-    from agent.classify.guard import _args_text, verdict_for
+    from agent.classify.guard import _args_text, seen_in_full, verdict_for
+    args_text = _args_text(config, args)
+    if not seen_in_full(config, tool, args_text):
+        # A verdict on part of the input must not approve the rest.
+        return Decision(DENY, "auto: call too long for the classifier to read in full",
+                        decision.rule) if final else None
     try:
-        v = await verdict_for(config, tool, _args_text(config, args))
+        v = await verdict_for(config, tool, args_text)
     except ClassifierUnavailable as e:
         return Decision(DENY, f"auto: classifier unavailable ({e})", decision.rule) if final else None
     except Exception:
@@ -663,23 +763,30 @@ async def _auto_decide(tool: str, args: dict, config: "Config", decision: Decisi
     return None
 
 
+_SHOWN_END = 300    # characters shown from each end of a long argument
+
+
 def format_question(tool: str, args: dict, decision: Decision, config: "Config") -> str:
     """Human-readable ask prompt. Arguments pass through redaction first — an
     approval prompt must not leak a secret the tool output would have masked."""
-    value = _primary_value(tool, args)
+    value = _primary_value(tool, args, config)
     if value is None:
         try:
             value = json.dumps(args, ensure_ascii=False)
         except (TypeError, ValueError):
             value = str(args)
     value = reveal_hidden(value)
-    if len(value) > 300:
-        value = value[:300] + "…"
     try:
+        # Before cutting: half a secret no longer looks like one.
         from agent.security.redaction import redact
         value = redact(value, config)
     except Exception:
         logger.debug("permissions: redaction unavailable for ask prompt", exc_info=True)
+    if len(value) > 2 * _SHOWN_END:
+        hidden = len(value) - 2 * _SHOWN_END
+        value = (f"{value[:_SHOWN_END]}\n"
+                 f"… [{hidden} of {len(value)} characters NOT SHOWN] …\n"
+                 f"{value[-_SHOWN_END:]}")
     text = f"Permission: {tool} — {value}"
     if decision.reason:
         text += f"\nReason: {decision.reason}"
@@ -699,7 +806,7 @@ async def check(tool: str, args: dict, config: "Config",
         return decision
     if _approve_all:
         logger.warning("permissions: approve-all session allowed %s: %s",
-                       tool, _primary_value(tool, args))
+                       tool, _primary_value(tool, args, config))
         return Decision(ALLOW, "auto-approved (approve-all session)", decision.rule)
     if _auto_session:
         auto = await _auto_decide(tool, args, config, decision, final=False)
@@ -718,8 +825,7 @@ async def check(tool: str, args: dict, config: "Config",
         logger.exception("permissions: ask failed for %s", tool)
         return Decision(DENY, "approval prompt failed", decision.rule)
 
-    match_value = _primary_value(tool, args)
-    sticky = match_value if match_value is not None else ""
+    sticky = [_literal_match(s.value) for s in _subjects(tool, args, config)] or [""]
     if answer == _AUTO:
         return await _auto_decide(tool, args, config, decision, final=True)
     if answer.startswith(_PROGRAM_PREFIX):
@@ -730,12 +836,14 @@ async def check(tool: str, args: dict, config: "Config",
             return Decision(ALLOW, reason, decision.rule)
         return Decision(DENY, "denied by user", decision.rule)
     if answer == _ALLOW_SESSION:
-        add_session_rule(tool, sticky, ALLOW, "allowed for session")
+        for match in sticky:
+            add_session_rule(tool, match, ALLOW, "allowed for session")
         return Decision(ALLOW, "allowed for session", decision.rule)
     if answer == _ALLOW_ONCE:
         return Decision(ALLOW, "allowed once", decision.rule)
     if answer == _DENY_SESSION:
-        add_session_rule(tool, sticky, DENY, "denied for session")
+        for match in sticky:
+            add_session_rule(tool, match, DENY, "denied for session")
         return Decision(DENY, "denied for session", decision.rule)
     return Decision(DENY, "denied by user", decision.rule)
 

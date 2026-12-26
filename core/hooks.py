@@ -7,7 +7,12 @@ root cwd, network only with security.network = "on") with tool context in env:
   HOOK_EVENT   pre_tool | post_tool
   TOOL_NAME    the tool being called
   TOOL_ARGS    JSON of the resolved arguments
-  TOOL_PATH    args["path"] if present (convenience for file tools)
+  TOOL_ARGS_TRUNCATED  "1" when TOOL_ARGS was cut (then it is not valid JSON);
+               a hook that judges the arguments should refuse such a call
+  TOOL_PATH    args["path"] if present; for file tools the normalised path,
+               relative to the project root when inside it
+  TOOL_PATHS   file tools: every path of the call, one per line (an edit_file
+               can touch several files; TOOL_PATH is the first)
   TOOL_RESULT  post_tool only: JSON tool result (truncated)
 
 A blocking pre_tool hook that exits non-zero denies the call; its output is
@@ -47,6 +52,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _RESULT_ENV_CAP = 8_000   # keep TOOL_RESULT out of ARG_MAX / huge env territory
+_ARGS_ENV_CAP = 100_000   # bytes; Linux refuses one env string above 128 KiB
 
 
 def _matching(config: "Config | None", event: str, tool: str) -> list["HookConfig"]:
@@ -78,18 +84,28 @@ def _matching(config: "Config | None", event: str, tool: str) -> list["HookConfi
     return out
 
 
-def _env(event: str, tool: str, args: dict, result: str | None) -> dict:
+def _env(event: str, tool: str, args: dict, result: str | None,
+         config: "Config | None" = None) -> dict:
     """Hook context vars. The sandbox runner adds the scrubbed host env."""
     env: dict[str, str] = {}
     env["HOOK_EVENT"] = event
     env["TOOL_NAME"] = tool
     try:
-        env["TOOL_ARGS"] = json.dumps(args, ensure_ascii=False)[:_RESULT_ENV_CAP]
+        text = json.dumps(args, ensure_ascii=False).encode("utf-8", "replace")
+        env["TOOL_ARGS"] = text[:_ARGS_ENV_CAP].decode("utf-8", "ignore")
+        if len(text) > _ARGS_ENV_CAP:
+            env["TOOL_ARGS_TRUNCATED"] = "1"
     except Exception:
         env["TOOL_ARGS"] = "{}"
     path = args.get("path") if isinstance(args, dict) else None
     if isinstance(path, str):
         env["TOOL_PATH"] = path
+    if config is not None:
+        from agent.security.permissions import target_paths
+        paths = target_paths(tool, args, config)
+        if paths:
+            env["TOOL_PATH"] = paths[0]
+            env["TOOL_PATHS"] = "\n".join(paths)[:_ARGS_ENV_CAP // 4]
     if result is not None:
         env["TOOL_RESULT"] = result[:_RESULT_ENV_CAP]
     return env
@@ -161,7 +177,7 @@ async def run_pre_tool(config: "Config | None", tool: str, args: dict) -> tuple[
     hooks = _matching(config, "pre_tool", tool)
     if not hooks:
         return True, ""
-    env = _env("pre_tool", tool, args, None)
+    env = _env("pre_tool", tool, args, None, config)
     cwd = _cwd(config)
     for h in hooks:
         code, out = await _run(h, env, cwd, _network(config))
@@ -183,7 +199,7 @@ async def run_post_tool(config: "Config | None", tool: str, args: dict,
     hooks = _matching(config, "post_tool", tool)
     if not hooks:
         return []
-    env = _env("post_tool", tool, args, result)
+    env = _env("post_tool", tool, args, result, config)
     cwd = _cwd(config)
     notes: list[str] = []
     for h in hooks:

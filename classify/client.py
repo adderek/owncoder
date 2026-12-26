@@ -94,10 +94,21 @@ def system_prompt(probe: Probe) -> str:
     return "\n".join(lines)
 
 
+def clip(text: str) -> str:
+    """*text* as the classifier sees it: both ends, with the cut spelled out, so
+    a long harmless start does not hide what comes last."""
+    if len(text) <= _MAX_STATE_CHARS:
+        return text
+    half = _MAX_STATE_CHARS // 2
+    return f"{text[:half]}… [{len(text) - 2 * half} characters omitted] …{text[-half:]}"
+
+
+def state_text(state: dict) -> str:
+    return json.dumps(state, ensure_ascii=False, default=str)
+
+
 def user_prompt(state: dict) -> str:
-    body = json.dumps(state, ensure_ascii=False, default=str)
-    if len(body) > _MAX_STATE_CHARS:
-        body = body[:_MAX_STATE_CHARS] + "…"
+    body = clip(state_text(state))
     # The payload is attacker-influenced; it must not close our wrapper.
     body = body.replace("</input>", "<\\/input>")
     return f"<input>\n{body}\n</input>"

@@ -10,7 +10,8 @@ verdict can only move a call toward stricter handling:
 
 Confidence (how concentrated the distribution is) below
 ``review_below_confidence`` counts as an ``ask_at`` hit for any label,
-``safe`` included — an unsure "safe" is not a pass.
+``safe`` included — an unsure "safe" is not a pass. The same goes for a
+command too long for the classifier to read in full.
 
 A user who just approved this exact call interactively is not asked again —
 the human already looked at it. Availability: a failed call marks the
@@ -29,7 +30,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agent.classify.client import (
-    _MAX_STATE_CHARS, ACTION_RISK, ClassifierUnavailable, Verdict, classify)
+    _MAX_STATE_CHARS, ACTION_RISK, ClassifierUnavailable, Verdict, classify, clip,
+    state_text)
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -128,7 +130,7 @@ def _log(config: "Config", tool: str, args_text: str, verdict: Verdict | None,
     _remember(call_id, verdict, action, error)
     if not config.classify.log_verdicts:
         return
-    rec = {"ts": time.time(), "tool": tool, "args": args_text[:_MAX_STATE_CHARS],
+    rec = {"ts": time.time(), "tool": tool, "args": clip(args_text),
            "action": action}
     if state is not None:
         rec["state"] = state
@@ -169,6 +171,16 @@ def _args_text(config: "Config", args: dict) -> str:
     return text
 
 
+def _state(config: "Config", tool: str, args_text: str) -> dict:
+    return {"tool": tool, "args": args_text,
+            "cwd": str(getattr(config.tools, "working_dir", "") or "")}
+
+
+def seen_in_full(config: "Config", tool: str, args_text: str) -> bool:
+    """False when the classifier gets only part of the call (`clip`)."""
+    return len(state_text(_state(config, tool, args_text))) <= _MAX_STATE_CHARS
+
+
 async def verdict_for(config: "Config", tool: str, args_text: str) -> Verdict:
     """Cached classification of one call. Raises ClassifierUnavailable."""
     if _down_reason and time.monotonic() < _down_until:
@@ -178,10 +190,8 @@ async def verdict_for(config: "Config", tool: str, args_text: str) -> Verdict:
     if hit is not None:
         _cache.move_to_end(key)
         return hit
-    state = {"tool": tool, "args": args_text,
-             "cwd": str(getattr(config.tools, "working_dir", "") or "")}
     try:
-        v = await classify(config, ACTION_RISK, state)
+        v = await classify(config, ACTION_RISK, _state(config, tool, args_text))
     except ClassifierUnavailable as e:
         mark_down(str(e))
         raise
@@ -217,13 +227,15 @@ async def guard_tool_call(config: "Config", tool: str, args: dict,
 
     stats[v.label] += 1
     summary = f"{v.probe}={v.label} p={v.p:.2f} conf={v.confidence:.2f}"
-    uncertain = v.confidence < float(cfg.review_below_confidence or 0.0)
+    # Commands only: a file body is long all the time and runs nothing.
+    cut = tool in ("run_argv", "run_argv_bg") and not seen_in_full(config, tool, args_text)
+    uncertain = cut or v.confidence < float(cfg.review_below_confidence or 0.0)
     flagged = v.label != "safe" and (_over(cfg.ask_at, v) or _over(cfg.deny_at, v))
     if not (flagged or uncertain):
         _log(config, tool, args_text, v, "pass", call_id=call_id)
         return None, ""
     if uncertain and not flagged:
-        summary += " (low confidence)"
+        summary += " (command too long to classify in full)" if cut else " (low confidence)"
     note = f"[classifier] {summary} — treat this action with care."
     if not enforce or user_approved:
         _log(config, tool, args_text, v, "noted", call_id=call_id)
