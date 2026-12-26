@@ -198,6 +198,14 @@ def _agent_dir(config) -> Path:
     return ad if ad.is_absolute() else root / ad
 
 
+def _text(f: Path, root: Path) -> str:
+    from agent.security import tree_read
+    try:
+        return tree_read.read_text(f, root, errors="ignore")
+    except OSError:             # unreadable, or a link out of the tree
+        return ""
+
+
 def build_sbom(target: str) -> list[Component]:
     """Enumerate declared dependencies under *target* (top level + one nesting)."""
     root = Path(target).resolve()
@@ -213,12 +221,12 @@ def build_sbom(target: str) -> list[Component]:
         if any(part in (".venv", "node_modules", ".git", "vendor") for part in f.parts):
             continue
         if f.name.startswith("requirements") and f.suffix == ".txt":
-            comps += _parse_requirements(f.read_text(errors="ignore"), rel)
+            comps += _parse_requirements(_text(f, root), rel)
             seen_files.add(f)
             continue
         for fname, parser in _PARSERS:
             if f.name == fname:
-                comps += parser(f.read_text(errors="ignore"), rel)
+                comps += parser(_text(f, root), rel)
                 seen_files.add(f)
                 break
 

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent.tools import register
 from agent.tools._common import working_dir
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -92,7 +93,7 @@ def _has_pytest_config(root: str) -> bool:
                          ("tox.ini", "[pytest]")):
         p = os.path.join(root, name)
         try:
-            if needle in open(p, encoding="utf-8", errors="replace").read():
+            if needle in tree_read.read_text(p, root):
                 return True
         except OSError:
             continue
@@ -126,7 +127,7 @@ def detect_framework(root: str) -> str | None:
     if os.path.exists(pkg):
         try:
             import json as _json
-            scripts = _json.load(open(pkg, encoding="utf-8")).get("scripts", {})
+            scripts = _json.loads(tree_read.read_text(pkg, root)).get("scripts", {})
             if scripts.get("test"):
                 return "npm"
         except Exception:
@@ -249,7 +250,7 @@ def _detect_convention(root: str) -> tuple[str, str] | None:
     mk = os.path.join(root, "Makefile")
     if os.path.exists(mk):
         try:
-            content = open(mk, encoding="utf-8", errors="replace").read()
+            content = tree_read.read_text(mk, root)
             if re.search(r"^test\s*:", content, flags=re.MULTILINE):
                 return "make", "make test"
         except OSError:
@@ -258,7 +259,7 @@ def _detect_convention(root: str) -> tuple[str, str] | None:
         p = os.path.join(root, jf)
         if os.path.exists(p):
             try:
-                content = open(p, encoding="utf-8", errors="replace").read()
+                content = tree_read.read_text(p, root)
                 if re.search(r"^@?test(\s+[\w-]+)*\s*:", content, flags=re.MULTILINE):
                     return "just", "just test"
             except OSError:

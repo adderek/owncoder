@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agent.tools import register
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -78,8 +79,7 @@ def _load_graph() -> dict | None:
         links: list = []
         for p in paths:
             try:
-                with p.open() as f:
-                    g = json.load(f)
+                g = json.loads(tree_read.read_text(p, _root(), errors="strict"))
             except (OSError, json.JSONDecodeError):
                 continue
             nodes.extend(g.get("nodes", []))

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agent.core.session_scope import state
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -65,7 +66,7 @@ def check_refactor_hint(path: str, config: "Config | None") -> str | None:
         fpath = Path(working_dir) / path
         if fpath.is_file():
             try:
-                with open(fpath, "rb") as f:
+                with tree_read.open_file(fpath) as f:
                     lines = sum(1 for _ in f)
             except OSError:
                 pass

@@ -6,6 +6,7 @@ from pathlib import Path
 from agent.tools import register
 from agent.tools.rules import get_rules
 from .paths import _resolve, _rel_path, _working_dir, _undo_stack, _read_text
+from agent.security import tree_read
 
 # Default window (lines) served for an unbounded read of a large file. The
 # loop-guard auto-advance in core/turn.py pages through files in this same
@@ -111,7 +112,7 @@ def _with_rev(result: dict, path: str, fpath: Path, text: str) -> dict:
 
 def _count_lines_fast(fpath: Path) -> int:
     """Count lines without reading full file into memory."""
-    with open(fpath, "rb") as f:
+    with tree_read.open_file(fpath) as f:
         return sum(1 for _ in f)
 
 
@@ -121,11 +122,13 @@ def _build_gitignore_spec(base):
     except ImportError:
         return None
     gi = base / ".gitignore"
-    if not gi.exists():
+    try:
+        text = tree_read.read_text(gi, base)
+    except OSError:
         return None
     lines = [
         line.strip()
-        for line in gi.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in text.splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
     return pathspec.PathSpec.from_lines("gitignore", lines)

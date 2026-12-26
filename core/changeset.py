@@ -30,6 +30,7 @@ import json
 import logging
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+from agent.security import tree_read
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +176,7 @@ def _read_current(root: Path, path: str) -> tuple[str | None, bool]:
         fpath = Path(path) if Path(path).is_absolute() else root / path
         if not fpath.is_file():
             return None, False
-        raw = fpath.read_bytes()
+        raw = tree_read.read_bytes(fpath)
     except OSError:
         return None, False
     if b"\x00" in raw[:_BINARY_SNIFF_BYTES]:

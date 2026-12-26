@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from .streaming import _is_narrating_tool_use, _has_pseudo_tool_tag
+from agent.security import tree_read
 
 logger = logging.getLogger(__name__)
 
@@ -475,7 +476,7 @@ def _prepare_extracted_write(messages: list[dict], side_log=None, turn_id: int |
     existing_len = 0
     if p.exists() and p.is_file():
         try:
-            existing = p.read_text(encoding="utf-8")
+            existing = tree_read.read_text(p, errors="strict")
             existing_len = len(existing)
             if len(code) < existing_len * _EXTRACT_SHRINK_RATIO:
                 logger.warning(

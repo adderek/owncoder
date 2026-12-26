@@ -390,13 +390,19 @@ def safe_open(path: str | os.PathLike, mode: str = "r", *, encoding: str | None 
             raise ReadProtected(f"secret file read blocked: {real}")
     flags = _flags_for_mode(mode)
     # O_CLOEXEC on the resulting fd so it doesn't leak into child processes.
-    flags |= getattr(os, "O_CLOEXEC", 0)
+    # O_NONBLOCK: opening a FIFO a sandboxed command left there would wait for the
+    # other end for good; on a regular file it changes nothing.
+    flags |= getattr(os, "O_CLOEXEC", 0) | os.O_NONBLOCK
     # 0o600 — the agent may write files derived from secrets; don't leak
     # them to other local users via the default umask.
     if pol.cfg.follow_symlinks or grant is None:
         fd = os.open(real, flags, 0o600)
     else:
         fd = _open_beneath(grant.path, real, flags | os.O_NOFOLLOW, 0o600)
+    kind = os.fstat(fd).st_mode
+    if not (stat.S_ISREG(kind) or stat.S_ISDIR(kind)):      # fdopen refuses a directory
+        os.close(fd)
+        raise PermissionError(f"not a regular file: {real}")
     # Wrap fd in a Python file object with the requested textness.
     binary = "b" in mode
     if binary:

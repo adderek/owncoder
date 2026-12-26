@@ -14,6 +14,7 @@ Read-only: connections are opened `mode=ro`, nothing here writes.
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import re
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agent.memory.browse import _preview, _sqlite_ro, _unit_title, _units_db
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -266,7 +268,7 @@ def _addr_lines(config: "Config", path: str) -> dict[int, int]:
     if key not in _addr_cache:
         out: dict[int, int] = {}
         try:
-            with open(p, encoding="utf-8", errors="replace") as f:
+            with io.TextIOWrapper(tree_read.open_file(p), encoding="utf-8", errors="replace") as f:
                 for n, line in enumerate(f, 1):
                     m = _ADDR_LINE_RE.match(line)
                     if m:
@@ -322,7 +324,8 @@ def _abs(config: "Config", path: str) -> Path:
 
 def _read_lines(config: "Config", path: str) -> list[str] | None:
     try:
-        with open(_abs(config, path), encoding="utf-8", errors="replace") as f:
+        with io.TextIOWrapper(tree_read.open_file(_abs(config, path)),
+                              encoding="utf-8", errors="replace") as f:
             return f.readlines()
     except OSError:
         return None

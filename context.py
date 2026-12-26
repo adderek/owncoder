@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -158,7 +159,7 @@ def load_project_doc(config: "Config") -> tuple[str | None, str | None]:
 
     chosen_name, chosen_path = found[0]
     try:
-        raw = chosen_path.read_text(encoding="utf-8")
+        raw = tree_read.read_text(chosen_path, working_dir, errors="strict")
     except OSError as e:
         return None, f"Failed to read {chosen_path}: {e}"
     text = _strip_agent_skip(raw).strip()

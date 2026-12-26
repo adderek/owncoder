@@ -697,24 +697,20 @@ class TestH6FailClosed:
 
 
 class TestH2PatchTimeout:
-    """H2 — patch_file subprocess calls carry timeout."""
+    """H2 — the patch program runs with a timeout, and running into it is an error."""
 
-    def test_patch_subprocess_has_timeout(self):
-        import ast, textwrap
-        src = Path(__file__).parent.parent.parent / "tools/files/patch.py"
-        tree = ast.parse(src.read_text())
-        calls = [
-            node for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "run"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "subprocess"
-        ]
-        assert calls, "no subprocess.run calls found in patch.py"
-        for call in calls:
-            kw_names = [kw.arg for kw in call.keywords]
-            assert "timeout" in kw_names, f"subprocess.run at line {call.lineno} missing timeout="
+    def test_patch_has_timeout(self, monkeypatch):
+        from agent.tools.files import patch as patch_mod
+        seen = {}
+
+        def fake(argv, *, timeout, stdin=None):
+            seen["timeout"] = timeout
+            return sec_runner.RunResult(-9, "", "", 0, "none", timed_out=True)
+
+        monkeypatch.setattr(sec_runner, "run_helper", fake)
+        with pytest.raises(RuntimeError, match="timed out"):
+            patch_mod._apply_unified_diff("a\n", "")
+        assert seen["timeout"] <= 15
 
 
 class TestAuditLog:

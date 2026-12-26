@@ -162,6 +162,34 @@ _REFUSALS_SHOWN: set[str] = set()
 _RESOLV_CONF: Path | None = None
 
 
+def visible_binary(name: str) -> bool:
+    """Installed, and visible where it will run: the sandbox mounts /usr, the
+    project and the agent's interpreter, not ~/.local/bin."""
+    found = shutil.which(name)
+    if not found:
+        return False
+    if not policy.is_configured():
+        return True
+    root = policy.get().root
+    visible = [Path("/usr"), Path("/bin"), root, *map(Path, _interpreter_paths(root))]
+    return any(v in Path(found).parents for v in visible)
+
+
+def run_helper(argv: list[str], *, timeout: int, stdin: str | None = None) -> RunResult:
+    """Run a helper program (rg, patch) on project data for a host-side tool: in
+    the sandbox, or directly when no security policy is set up (library use)."""
+    if policy.is_configured():
+        return run(argv, timeout=timeout, stdin=stdin)
+    try:
+        p = subprocess.run(argv, timeout=timeout, capture_output=True,
+                           **({"input": stdin.encode("utf-8")} if stdin is not None
+                              else {"stdin": subprocess.DEVNULL}))
+    except subprocess.TimeoutExpired:
+        return RunResult(-signal.SIGKILL, "", "", timeout * 1000, "none", timed_out=True)
+    return RunResult(p.returncode, p.stdout.decode("utf-8", "replace"),
+                     p.stderr.decode("utf-8", "replace"), 0, "none")
+
+
 def _pasta_argv(host_ports: tuple[int, ...] = ()) -> list[str]:
     """*host_ports*: TCP ports on the namespace's loopback forwarded to the
     host's loopback — only for operator-configured endpoints (a local

@@ -32,6 +32,7 @@ from pathlib import Path
 from agent.security import path_policy
 from typing import TYPE_CHECKING, Callable
 from urllib.parse import urlparse
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config.models import Config, EmbeddingsConfig
@@ -622,7 +623,7 @@ class IndexMaintainer:
                 "SELECT value FROM schema_meta WHERE key = 'code_import_stamp'").fetchone()
             if row is not None and row[0] == stamp:
                 return
-            stats = import_code(corpus.conn, json.loads(graph.read_text(encoding="utf-8")),
+            stats = import_code(corpus.conn, json.loads(tree_read.read_text(graph, project, errors="strict")),
                                 read_summaries(summaries_db, index_db))
             corpus.conn.execute(
                 "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('code_import_stamp', ?)", (stamp,))

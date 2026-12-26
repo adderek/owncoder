@@ -1,54 +1,29 @@
 from __future__ import annotations
 
-import os
-import tempfile
-from pathlib import Path
-
+from agent.security import runner
 from agent.tools.rules import get_rules
 from .paths import one_edit_at_a_time, _resolve, _rel_path, _working_dir, _undo_stack, _log_edit, NotUtf8Error, _read_text, _write_text
 
 
+# Original and diff arrive on stdin, one after the other: the sandbox does not see
+# the host's temp files. -u: unified only, else GNU patch also accepts ed scripts.
+_PATCH_SH = (
+    'd=$(mktemp -d) || exit 2; trap \'rm -rf "$d"\' EXIT; '
+    'head -c "$1" >"$d/old" && cat >"$d/diff" || exit 2; '
+    'patch -u -s -r - -o "$d/new" "$d/old" "$d/diff" >/dev/null || exit 1; '
+    'cat "$d/new"'
+)
+
+
 def _apply_unified_diff(original: str, patch: str) -> str:
-    # -u: unified only. Without it GNU patch also accepts ed-style scripts,
-    # which it pipes to ed(1) on the host.
-    import subprocess
-
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".orig", delete=False, encoding="utf-8") as f:
-        f.write(original)
-        orig_path = f.name
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".patch", delete=False, encoding="utf-8") as f:
-        f.write(patch)
-        patch_path = f.name
-
-    try:
-        try:
-            result = subprocess.run(
-                ["patch", "-u", "--dry-run", orig_path, patch_path],
-                capture_output=True, text=True, timeout=15,
-            )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("patch dry-run timed out")
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or "patch dry-run failed")
-
-        try:
-            result = subprocess.run(
-                ["patch", "-u", orig_path, patch_path],
-                capture_output=True, text=True, timeout=15,
-            )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("patch apply timed out")
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip())
-
-        return Path(orig_path).read_text(encoding="utf-8")
-    finally:
-        for _p in (orig_path, patch_path, orig_path + ".orig"):
-            try:
-                if os.path.exists(_p):
-                    os.unlink(_p)
-            except OSError:
-                pass
+    size = len(original.encode("utf-8"))
+    r = runner.run_helper(["sh", "-c", _PATCH_SH, "patch", str(size)],
+                          stdin=original + patch, timeout=15)
+    if r.timed_out:
+        raise RuntimeError("patch timed out")
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or "patch dry-run failed")
+    return r.stdout
 
 
 @one_edit_at_a_time

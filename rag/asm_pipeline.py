@@ -6,6 +6,7 @@ import os
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import AsmAnalysisConfig
@@ -64,7 +65,7 @@ class AsmAnalysisPipeline:
             return {"error": f"File not found: {path}"}
 
         try:
-            content = p.read_text(encoding="utf-8", errors="replace")
+            content = tree_read.read_text(p)
         except OSError as e:
             return {"error": str(e)}
 

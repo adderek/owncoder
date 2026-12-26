@@ -13,6 +13,7 @@ from .chunker import (
     chunk_file, LANGUAGE_MAP, TREE_SITTER_LANG, CHUNK_NODE_TYPES,
     is_text_candidate, TEXT_MAX_BYTES, CHUNKER_VERSION,
 )
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import RAGConfig, EmbeddingsConfig
@@ -51,7 +52,7 @@ def _fast_file_checksum(path: str) -> str | None:
     """Return sha256[:16] of file bytes, or None on error."""
     import hashlib
     try:
-        with open(path, "rb") as fh:
+        with tree_read.open_file(path) as fh:
             return hashlib.sha256(fh.read()).hexdigest()[:16]
     except OSError:
         return None
@@ -819,7 +820,7 @@ def _enqueue_for_summarization(
         fpath = abs_path or path
         stat = os.stat(fpath)
         file_size = stat.st_size
-        with open(fpath, "rb") as fh:
+        with tree_read.open_file(fpath) as fh:
             content_checksum = hashlib.sha256(fh.read()).hexdigest()[:16]
     except OSError:
         pass

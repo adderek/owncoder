@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+from agent.security import tree_read
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ def sha_of_file(fpath: Path) -> str | None:
     try:
         if not fpath.is_file():
             return None
-        return sha_of_text(fpath.read_bytes().decode("utf-8", errors="replace"))
+        return sha_of_text(tree_read.read_bytes(fpath).decode("utf-8", errors="replace"))
     except OSError:
         return None
 

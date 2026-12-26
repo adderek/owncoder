@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent.tools import register
 from agent.tools._common import working_dir
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -99,12 +100,12 @@ def _venv_dist_modules(venv: str) -> dict[str, set[str]]:
         tl = os.path.join(info, "top_level.txt")
         try:
             if os.path.exists(tl):
-                modules = {ln.strip() for ln in open(tl, encoding="utf-8") if ln.strip()}
+                modules = {ln.strip() for ln in tree_read.read_text(tl).splitlines() if ln.strip()}
             else:
                 # Fall back to RECORD: top-level dirs/modules the dist installs.
                 rec = os.path.join(info, "RECORD")
                 if os.path.exists(rec):
-                    for ln in open(rec, encoding="utf-8", errors="replace"):
+                    for ln in tree_read.read_text(rec).splitlines():
                         top = ln.split(",", 1)[0].split("/", 1)[0]
                         if top and not top.endswith((".dist-info", ".pth")) \
                                 and not top.startswith("_") and "." not in top:
@@ -133,8 +134,7 @@ def _collect_imports(root: str) -> set[str]:
             if seen > _MAX_PY_FILES:
                 return imports
             try:
-                text = open(os.path.join(dirpath, f), encoding="utf-8",
-                            errors="replace").read()
+                text = tree_read.read_text(os.path.join(dirpath, f), root)
             except OSError:
                 continue
             for m in pat.finditer(text):

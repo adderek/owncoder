@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -226,7 +227,7 @@ def _post_write_stats(path: str) -> dict:
         fpath = _working_dir() / path if not Path(path).is_absolute() else Path(path)
         if not fpath.is_file():
             return {}
-        raw = fpath.read_bytes()
+        raw = tree_read.read_bytes(fpath)
     except OSError:
         return {}
     stats: dict = {"size_bytes": len(raw), "lines": raw.count(b"\n") + (

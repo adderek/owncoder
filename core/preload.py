@@ -19,6 +19,7 @@ import hashlib
 import logging
 import os
 from pathlib import Path
+from agent.security import tree_read
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +100,7 @@ def _text_files(config) -> list[tuple[str, str]] | None:
         if not rules.check_read(rel)[0] or is_read_protected(rel, deny):
             continue
         try:
-            raw = (root / rel).read_bytes()
+            raw = tree_read.read_bytes(root / rel, root)
         except OSError:
             continue
         if b"\0" in raw[:4096]:

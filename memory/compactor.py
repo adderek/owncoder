@@ -22,6 +22,7 @@ import logging
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
+from agent.security import tree_read
 
 logger = logging.getLogger(__name__)
 
@@ -494,7 +495,7 @@ def _file_ledger(messages: list[dict], config) -> str:
         try:
             if not fpath.is_file():
                 continue
-            text = fpath.read_text(encoding="utf-8", errors="replace")
+            text = tree_read.read_text(fpath)
         except OSError:
             continue
         total = len(text.splitlines())

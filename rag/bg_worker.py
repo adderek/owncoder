@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.rag.code_store import CodeStore
@@ -136,7 +137,7 @@ class BgWorker:
         start = unit.get("start_line") or 1
         end = unit.get("end_line") or start
         try:
-            lines = fpath.read_text(errors="replace").splitlines()
+            lines = tree_read.read_text(fpath).splitlines()
             return "\n".join(lines[max(0, start - 1):end])
         except Exception as e:
             logger.debug("Could not read content for %s: %s", raw_path, e)

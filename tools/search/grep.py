@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from agent.security import path_policy
+from agent.security import path_policy, runner, tree_read
 from agent.tools import register
 from agent.tools._common import (
     read_deny_globs as _read_deny_globs,
@@ -142,10 +142,13 @@ def grep_code(
             "pattern": pattern,
         }
 
+    if search_root.exists() and not (search_root.is_dir() or search_root.is_file()):
+        return {"error": f"not a file or directory: {path!r}", "pattern": pattern}
+
     context_lines = max(0, min(int(context_lines or 0), 10))
     limit = max_results or (_CONTEXT_DEFAULT_MAX if context_lines else _DEFAULT_MAX)
 
-    if shutil.which("rg"):
+    if runner.visible_binary("rg"):
         # ripgrep: skips binaries and .gitignore'd files natively; much faster.
         # --hidden: dot-dirs like `.press_review/` hold project code. Pruned
         # dirs (.git, .agent, .venv…) are excluded below and secret files are
@@ -164,7 +167,7 @@ def grep_code(
     else:
         # grep -I: search every file but treat binaries as non-matching, so
         # .example/.template/extension-less text files are covered too.
-        cmd = ["grep", "-rnI", "--color=never"]
+        cmd = ["grep", "-rnIs", "--color=never"]
         if fixed_string:
             cmd.append("-F")
         else:
@@ -182,12 +185,20 @@ def grep_code(
         cmd += ["--", pattern, str(search_root)]
         tool_name = "grep"
 
+    # In the sandbox: the check above is on a name, and a command still running in
+    # the background can put a link to $HOME there before the search starts.
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, errors="replace")
-    except subprocess.TimeoutExpired:
-        return {"error": f"{tool_name} timed out", "pattern": pattern}
+        proc = runner.run_helper(cmd, timeout=15)
     except FileNotFoundError:
         return {"error": f"{tool_name} not found on PATH", "pattern": pattern}
+    except (runner.SandboxUnavailable, ValueError, OSError) as e:
+        return {"error": f"{tool_name} not run: {e}", "pattern": pattern}
+    if proc.timed_out:
+        return {"error": f"{tool_name} timed out", "pattern": pattern}
+    # 1 = no match. Unreadable files are silenced, so text here is a bad pattern
+    # or a sandbox that did not start, not an empty result.
+    if proc.returncode not in (0, 1) and not proc.stdout and proc.stderr.strip():
+        return {"error": f"{tool_name} failed: {proc.stderr.strip()[:300]}", "pattern": pattern}
 
     rules = get_rules()
     deny_globs = _read_deny_globs()
@@ -238,8 +249,7 @@ def grep_code(
                 if not abs_path.is_absolute():
                     abs_path = Path(working_dir) / fp
                 try:
-                    file_cache[fp] = abs_path.read_text(
-                        encoding="utf-8", errors="replace").splitlines()
+                    file_cache[fp] = tree_read.read_text(abs_path).splitlines()
                 except OSError:
                     file_cache[fp] = None
             lines = file_cache[fp]

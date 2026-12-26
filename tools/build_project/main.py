@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent.tools import register
 from agent.tools._common import working_dir
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -67,7 +68,7 @@ def detect_build_system(root: str) -> tuple[str, list[str]] | None:
     if os.path.exists(pkg):
         try:
             import json as _json
-            if _json.load(open(pkg, encoding="utf-8")).get("scripts", {}).get("build"):
+            if _json.loads(tree_read.read_text(pkg, root)).get("scripts", {}).get("build"):
                 return "npm", ["npm", "run", "build", "--silent"]
         except Exception:
             pass

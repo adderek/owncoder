@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from agent.memory.browse import _units_db
 from agent.memory.units_explorer import _abs, _child_ids, _file_edges, _tables
 from agent.rag import unit_overrides
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -252,7 +253,7 @@ def _redescribe_code(config, conn, client, unit, hint) -> dict:
 
 def _lines(config, path: str) -> list[str]:
     try:
-        return _abs(config, path).read_text(encoding="utf-8", errors="replace").splitlines(True)
+        return tree_read.read_text(_abs(config, path)).splitlines(True)
     except OSError as exc:
         raise ReviewError(f"source not readable: {exc.strerror or exc}") from None
 

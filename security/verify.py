@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 from agent.security import secaudit
+from agent.security import tree_read
 
 _MAX_OUTPUT_TOKENS = 1400
 _TEST_TIMEOUT = 30
@@ -61,7 +62,7 @@ def _slug(f: "secaudit.Finding") -> str:
 def _excerpt(target: str, rel_path: str, line: int | None, ctx: int = 15) -> str:
     p = Path(target) / rel_path
     try:
-        lines = p.read_text(errors="ignore").splitlines()
+        lines = tree_read.read_text(p, target, errors="ignore").splitlines()
     except OSError:
         return ""
     if line:

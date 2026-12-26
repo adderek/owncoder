@@ -23,6 +23,7 @@ import mimetypes
 import os
 import re
 from pathlib import Path
+from agent.security import tree_read
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ def encode_image(path: Path, config) -> tuple[str, str]:
     max_side = getattr(cfg, "max_side", 1568) if cfg else 1568
     max_bytes = getattr(cfg, "max_bytes", 5_000_000) if cfg else 5_000_000
     try:
-        raw = path.read_bytes()
+        raw = tree_read.read_bytes(path, _workdir(config))
     except OSError as exc:
         return "", f"read failed ({exc})"
     mime = mimetypes.guess_type(path.name)[0] or "image/png"

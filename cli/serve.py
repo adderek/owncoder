@@ -9,6 +9,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -776,7 +777,7 @@ def _make_handler(rag_db: str, asm_db: str, working_dir: str):
                 self.send_json({"content": f"(file not found: {file_path})"})
                 return
             try:
-                lines = full.read_text(errors="replace").splitlines()
+                lines = tree_read.read_text(full, root).splitlines()
                 selected = lines[max(0, start - 1):end]
                 self.send_json({"content": "\n".join(selected)})
             except Exception as e:

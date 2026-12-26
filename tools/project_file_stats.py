@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from agent.tools import register
 from agent.tools._common import working_dir
 from agent.security import host_git as _hg
+from agent.security import tree_read
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -49,7 +50,7 @@ def _count_lines_fast(fpath: str, base_dir: str) -> int:
     if not full.is_file():
         return 0
     try:
-        with open(full, "rb") as f:
+        with tree_read.open_file(full, base_dir) as f:
             return sum(1 for _ in f)
     except OSError:
         return 0
@@ -128,7 +129,7 @@ def _agent_tracked_stats(wd: str, scope: str, max_files: int) -> dict:
             if fpath.is_file():
                 entry["size_bytes"] = fpath.stat().st_size
                 try:
-                    with open(fpath, "rb") as f:
+                    with tree_read.open_file(fpath, wd) as f:
                         entry["lines"] = sum(1 for _ in f)
                 except OSError:
                     pass

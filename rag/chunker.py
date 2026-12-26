@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agent._tokens import count_tokens_approx as _count_tokens_approx
+from agent.security import tree_read
 
 logger = logging.getLogger(__name__)
 _warned_missing_grammar: set[str] = set()
@@ -378,7 +379,7 @@ def is_text_candidate(path: str | Path, max_bytes: int = TEXT_MAX_BYTES) -> bool
         size = p.stat().st_size
         if size == 0 or size > max_bytes:
             return False
-        with open(p, "rb") as fh:
+        with tree_read.open_file(p) as fh:
             head = fh.read(8192)
     except OSError:
         return False
@@ -398,7 +399,7 @@ def chunk_file(path: str, cfg: "RAGConfig") -> list[dict]:
             return []
 
     try:
-        content = p.read_text(encoding="utf-8", errors="replace")
+        content = tree_read.read_text(p)
     except OSError:
         return []
 

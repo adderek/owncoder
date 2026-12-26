@@ -25,6 +25,7 @@ from pathlib import Path
 
 from agent.core.json_text import extract_json
 from agent.security import vault
+from agent.security import tree_read
 
 _SRC_EXTS = {
     ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".go", ".rs", ".py", ".js", ".ts",
@@ -300,7 +301,7 @@ def _file_windows(config, path: Path):
     line windows for languages tree-sitter can't parse.
     """
     try:
-        lines = path.read_text(errors="ignore").splitlines()
+        lines = tree_read.read_text(path, errors="ignore").splitlines()
     except OSError:
         return []
     boundaries: list[int] = []
@@ -345,7 +346,7 @@ def _plan(config, target: str, incremental: bool) -> _Plan:
             # Taken before reading: an edit made while the model is busy then
             # shows as a change next time.
             sig = _signature(f)
-            with f.open("rb"):
+            with tree_read.open_file(f):
                 pass
         except OSError:
             plan.files.append(f)
@@ -537,7 +538,7 @@ async def _self_critique(config, findings: list[dict], base,
         src = ""
         try:
             fp = (base / it["file"]) if not Path(it["file"]).is_absolute() else Path(it["file"])
-            lines = fp.read_text(errors="ignore").splitlines()
+            lines = tree_read.read_text(fp, errors="ignore").splitlines()
             ln = it.get("line") or 0
             if 0 < ln <= len(lines):
                 src = lines[ln - 1].strip()[:200]

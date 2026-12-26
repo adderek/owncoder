@@ -18,6 +18,7 @@ Markdown+JSON report. No network. No external Python deps.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -29,6 +30,7 @@ from pathlib import Path
 
 from agent.security.redaction import _PATTERNS
 from agent.security import host_git as _hg
+from agent.security import tree_read
 
 # Severity ordering for sorting / gating.
 _SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -93,18 +95,8 @@ def _sandboxed(cmd: list[str], cwd: str) -> bool | None:
 
 
 def _available(name: str) -> bool:
-    """Installed, and visible where it will run: the sandbox mounts /usr, the
-    project and the agent's interpreter, not ~/.local/bin."""
-    found = shutil.which(name)
-    if not found:
-        return False
-    from agent.security import policy, runner
-    if not policy.is_configured():
-        return True
-    p = Path(found)
-    root = policy.get().root
-    visible = [Path("/usr"), Path("/bin"), root, *map(Path, runner._interpreter_paths(root))]
-    return any(v in p.parents for v in visible)
+    from agent.security import runner
+    return runner.visible_binary(name)
 
 
 def _run(cmd: list[str], cwd: str, timeout: int = 180) -> tuple[int, str, str]:
@@ -266,7 +258,7 @@ def _scan_secrets(root: str, files: list[str]) -> list[Finding]:
         try:
             if os.path.getsize(ap) > _MAX_FILE_BYTES:
                 continue
-            with open(ap, "r", errors="ignore") as fh:
+            with io.TextIOWrapper(tree_read.open_file(ap, root, secrets=True), errors="ignore") as fh:
                 for n, line in enumerate(fh, 1):
                     for pat, label in _PATTERNS:
                         if label == "secret-assignment":
@@ -348,7 +340,7 @@ def _scan_hygiene(root: str, files: list[str]) -> list[Finding]:
         try:
             if os.path.getsize(ap) > _MAX_FILE_BYTES:
                 continue
-            with open(ap, "r", errors="ignore") as fh:
+            with io.TextIOWrapper(tree_read.open_file(ap, root, secrets=True), errors="ignore") as fh:
                 for n, line in enumerate(fh, 1):
                     for pat, rid, sev, msg in rules:
                         if pat.search(line):
