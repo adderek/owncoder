@@ -168,6 +168,9 @@ class TestRunTurnPublishesItsProgress:
         async def execute(tc, config=None):
             return "{}"
 
+        # Tools registered by earlier tests fill 60% of the default window, and
+        # the turn then adds its context-budget note.
+        monkeypatch.setattr(turn, "get_schemas", lambda: [])
         monkeypatch.setattr(turn, "execute_tool", execute)
         cfg = Config()
         cfg.llm.narration_fallback = False
