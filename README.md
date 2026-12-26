@@ -164,7 +164,7 @@ git clone https://github.com/adderek/owncoder.git agent
 cd agent
 uv venv .venv
 uv pip install -e ".[dev]"
-.venv/bin/pytest            # skips e2e; add -m e2e to run those
+.venv/bin/pytest            # offline; tasks against a live model: evals/README.md
 .venv/bin/ruff check .      # mistakes only, no style rules; CI runs it too
 website/build               # build the docs site (needs uv); --serve to preview
 ```
