@@ -457,6 +457,8 @@ async def test_each_pass_leaves_an_audit_line(cfg, monkeypatch):
     seen = []
     monkeypatch.setattr(audit, "record", lambda event, **f: seen.append((event, f)))
     client = _client_returning("draft", "<facts>{}</facts><summary>s</summary><q>q</q>")
+    # Short tail: a pass that frees little can grow by what other tests left in the attempt ledger.
+    cfg.llm.compaction_tail_fraction = 0.0
     messages = _mk_messages()
     result = await compact(messages, cfg, client, keep_last=2)
     (event, f), = [x for x in seen if x[0] == "compact"]
