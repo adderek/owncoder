@@ -9,13 +9,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from agent.config import make_registry, entry_tier, MODE_TIERS
+from agent.config import active_mode, make_registry, entry_tier, MODE_TIERS
 
 if TYPE_CHECKING:
     from agent.config import Config
 
 _ORDER = ["private", "local-only", "lan-only", "cloud", "free-cloud", "free-hybrid",
           "paid-cloud", "manual", "any"]
+
+
+def mode_names(config: "Config") -> list[str]:
+    """Every mode /mode can switch to: the built-in ones, then the user's own."""
+    from agent.config.registry import read_custom_modes
+    return _ORDER + [n for n in read_custom_modes(config)[0] if n not in _ORDER]
 
 
 # Probes per role on a mode switch. A slash command must not freeze the UI for
@@ -36,9 +42,9 @@ def _repin_roles(config: "Config") -> list[str]:
     Returns ["role → entry", …] for the roles actually moved.
     """
     from agent.config.loader import _apply_entry_to_llm, _probe_models
-    from agent.config.registry import mode_allows
+    from agent.config.registry import mode_allows, named_only
 
-    mode = config.agent.model_mode
+    mode = active_mode(config)
     moved: list[str] = []
     roles = ["default"] + [r for r in sorted(config.model_pools)
                            if r not in ("default", "embeddings")]
@@ -47,16 +53,16 @@ def _repin_roles(config: "Config") -> list[str]:
             continue  # unresolved pool: nothing pinned to move
         cur_name = config.model_roles.get(role)
         cur = config.model_entries.get(cur_name) if cur_name else None
-        if cur is not None and mode_allows(cur, mode):
+        if cur is not None and mode_allows(cur, mode, cur_name):
             continue
         # Only entries the user declared in this role's pool are candidates:
         # the pool is the declared preference order, and it keeps this command
         # from probing every configured endpoint on a plain mode switch.
         tried = 0
-        for name in config.model_pools.get(role) or []:
-            entry = config.model_entries.get(name)
-            if entry is None or not mode_allows(entry, mode):
-                continue
+        names = [n for n in config.model_pools.get(role) or []
+                 if n in config.model_entries and mode_allows(config.model_entries[n], mode, n)]
+        for name in sorted(names, key=lambda n: named_only(config.model_entries[n], mode, n)):
+            entry = config.model_entries[name]
             if tried >= _REPIN_PROBE_LIMIT:
                 break
             tried += 1
@@ -82,11 +88,12 @@ def _repin_roles(config: "Config") -> list[str]:
 
 def run_mode_command(config: "Config", arg: str) -> str:
     """Show or set ``config.agent.model_mode``. Returns text for the sys log."""
-    from agent.config.registry import is_lan_entry, mode_allows
+    from agent.config.registry import CustomMode, is_lan_entry, mode_allows
 
     arg = (arg or "").strip().lower()
-    if arg and arg not in MODE_TIERS:
-        valid = ", ".join(_ORDER)
+    names_ = mode_names(config)
+    if arg and arg not in names_:
+        valid = ", ".join(names_)
         return f"unknown mode {arg!r}. valid: {valid}"
 
     repinned: list[str] = []
@@ -94,9 +101,12 @@ def run_mode_command(config: "Config", arg: str) -> str:
         config.agent.model_mode = arg
         repinned = _repin_roles(config)
 
-    cur = config.agent.model_mode
+    cur = active_mode(config)
     reg = make_registry(config)
-    if cur == "lan-only":
+    if isinstance(cur, CustomMode):
+        head = (f"model-mode: {cur}  ({' and '.join(cur.bases)}; "
+                f"also allowed by name: {', '.join(sorted(cur.allow)) or 'none'})")
+    elif cur == "lan-only":
         head = "model-mode: lan-only  (LAN endpoints only; embeddings exempt)"
     elif cur == "private":
         head = "model-mode: private  (this machine + own LAN; nothing leaves the network)"
@@ -128,5 +138,5 @@ def run_mode_command(config: "Config", arg: str) -> str:
     if not allowed:
         lines.append("WARNING: no configured model matches this mode")
     if not arg:
-        lines.append(f"switch: /mode {{{('|'.join(_ORDER))}}}")
+        lines.append(f"switch: /mode {{{('|'.join(names_))}}}")
     return "\n".join(lines)

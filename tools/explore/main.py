@@ -78,7 +78,15 @@ async def run_explore(question: str, hints: str = "") -> dict:
         return {"error": "explore: 'question' is required"}
 
     # Resolve the worker config: a named model entry, or the main llm config.
-    if ecfg.model:
+    use_entry = bool(ecfg.model)
+    entry = _config.model_entries.get(ecfg.model)
+    if entry is not None:
+        from agent.config.registry import active_mode, leaves_network
+        if leaves_network(entry, active_mode(_config), ecfg.model):
+            logger.warning("explore: entry '%s' is in the cloud and model-mode %s forbids it — "
+                           "using the session's model", ecfg.model, active_mode(_config))
+            use_entry = False
+    if use_entry:
         try:
             wcfg = _worker_config(_config, ecfg.model)
         except ValueError:

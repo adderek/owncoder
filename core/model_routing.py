@@ -203,13 +203,14 @@ def failover_to_peer(config: "Config", allow_paid: bool = True):
         return None
     if bool(getattr(config, "runtime_local_only", False)):
         return None
-    from agent.config.registry import MODE_TIERS, entry_tier
+    from agent.config.registry import MODE_TIERS, active_mode, entry_tier, mode_bases
     from agent.config.loader import entry_tier as location_tier
     from agent.config.model_probe import entry_available
     from agent.core.model_control import is_disabled
     entries = config.model_entries or {}
-    mode = getattr(getattr(config, "agent", None), "model_mode", "") or "any"
-    allowed = MODE_TIERS.get(mode, MODE_TIERS["any"]) - {"local"}
+    # Tiers of the base: entries a custom mode names come last (failover_to_named).
+    allowed = set.intersection(*(MODE_TIERS.get(b, MODE_TIERS["any"])
+                                 for b in mode_bases(active_mode(config)))) - {"local"}
     if not allow_paid:
         allowed = allowed - {"paid"}
     if not allowed:
@@ -246,6 +247,33 @@ def failover_to_peer(config: "Config", allow_paid: bool = True):
         if client is not None:
             logger.warning("failover: cloud endpoint failing — switched to peer entry '%s' (%s)",
                            name, entry_tier(e))
+            return client
+    return None
+
+
+def failover_to_named(config: "Config", allow_paid: bool = True):
+    """Last step: a live entry that the user's own mode allows by name.
+
+    The one failover that may go from own hardware to a cloud endpoint, and only
+    to entries listed in ``agent.model_modes.<mode>.allow``. Never in a private
+    (local-only) session. Returns a fresh client or None.
+    """
+    cfg = getattr(config, "failover", None)
+    if cfg is None or not cfg.enabled or getattr(config, "runtime_local_only", False):
+        return None
+    from agent.config.model_probe import entry_available
+    from agent.config.registry import active_mode, entry_tier, named_only
+    from agent.core.model_control import is_disabled
+    mode = active_mode(config)
+    for name, e in (config.model_entries or {}).items():
+        if (not named_only(e, mode, name) or is_disabled(config, name)
+                or (not allow_paid and entry_tier(e) == "paid")
+                or not entry_available(e)):
+            continue
+        client = switch_to_entry(config, name)
+        if client is not None:
+            logger.warning("failover: no own endpoint left — switched to '%s', "
+                           "which model-mode %s allows by name", name, mode)
             return client
     return None
 

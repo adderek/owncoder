@@ -35,13 +35,17 @@ class ModelsMixin:
         cfg = _agent_config(self.server)
         if cfg is None:
             return None
-        from agent.config.registry import mode_allows
+        from agent.config.registry import (
+            CustomMode, mode_allows, mode_ordered, read_custom_modes)
         entries = cfg.model_entries or {}
         pool = (cfg.model_pools or {}).get("default") or []
         choices = []
-        for m in self.MODE_PICK_CHOICES:
-            first = next((n for n in pool if n in entries and mode_allows(entries[n], m)), "")
-            choices.append({"mode": m, "first": first})
+        for m in (*self.MODE_PICK_CHOICES, *read_custom_modes(cfg)[0].values()):
+            if isinstance(m, CustomMode) and m.name in self.MODE_PICK_CHOICES:
+                continue
+            first = next((n for n in mode_ordered(entries, pool, m)
+                          if n in entries and mode_allows(entries[n], m, n)), "")
+            choices.append({"mode": str(m), "first": first})
         return {"chosen": self.mode_chosen, "mode": cfg.agent.model_mode,
                 "choices": choices}
 

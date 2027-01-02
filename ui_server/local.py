@@ -609,7 +609,8 @@ class LocalUIServer:
                 "agentic_index": getattr(e, "agentic_index", 0.0) or 0.0,
             })
         try:
-            from agent.core.model_mode import _ORDER as modes
+            from agent.core.model_mode import mode_names
+            modes = mode_names(cfg)
         except Exception:
             modes = ["local-only", "free-cloud", "free-hybrid", "paid-cloud", "manual", "any"]
         return {

@@ -432,6 +432,15 @@ def _tier_overlay(config: "Config") -> tuple[str, str] | None:
 _TOOL_CHOICE_LOGGED: set[tuple[str, str]] = set()
 
 
+def _entry_effort(config: "Config") -> str:
+    """The active entry's reasoning_effort, or "" when the think level decides:
+    the entry sets none, or the user changed the level in this session."""
+    effort = getattr(config.llm, "reasoning_effort", "")
+    if not effort or not isinstance(effort, str):
+        return ""
+    return effort if config.llm.think_level == config.agent.think_level else ""
+
+
 def _build_call_kwargs(config: "Config") -> dict:
     # Clamp max_tokens so prompt + completion can never exceed the context
     # window: a misconfigured entry with max_output_tokens == ctx_window makes
@@ -499,9 +508,12 @@ def _build_call_kwargs(config: "Config") -> dict:
         logger.warning("_build_call_kwargs: invalid think_level=%r, falling back to 'normal'", level)
         level = "normal"
     level = _THINK_LEVEL_ALIASES.get(level, level)
-    if level in _REASONING_EFFORT and level != "normal":
+    effort = _entry_effort(config)
+    if effort:
+        kw["extra_body"] = {"reasoning_effort": effort}
+    elif level in _REASONING_EFFORT and level != "normal":
         kw["extra_body"] = {"reasoning_effort": _REASONING_EFFORT[level]}
-    if level == "off":
+    if level == "off" and not effort:
         extra = kw.setdefault("extra_body", {})
         extra.setdefault("chat_template_kwargs", {})["enable_thinking"] = False
     think_budget = getattr(config.llm, "think_budget", -1)
@@ -681,7 +693,7 @@ def _inject_think_hint(api_messages: list[dict], config: "Config") -> list[dict]
     level = (getattr(config.llm, "think_level", "normal") or "normal").lower()
     level = _THINK_LEVEL_ALIASES.get(level, level)
     hint = _THINK_HINTS.get(level, "")
-    if not hint:
+    if not hint or _entry_effort(config):
         return api_messages
     # Append hint to the first system message rather than adding a trailing system
     # message — some model templates (e.g. Qwen3.6) require system messages to

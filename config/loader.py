@@ -1,6 +1,7 @@
 """Config loading: TOML/YAML merge, env overrides, reachability check."""
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import tomllib
@@ -315,6 +316,7 @@ def _sections(config: Config) -> dict[str, object]:
         ("planning", config.planning),
         ("recovery", config.recovery),
         ("parallel", config.parallel),
+        ("recommendations", config.recommendations),
         ("explore", config.explore),
         ("web_search", config.web_search),
         ("concurrency", config.concurrency),
@@ -478,6 +480,10 @@ def _clamp_project_agent(data: dict) -> list[str]:
         section.pop("fast_web_per_turn")
         issues.append("[agent] fast_web_per_turn from a project config ignored — "
                       "direct web access is set only in ~/.config/agent/")
+    if "model_modes" in section:
+        section.pop("model_modes")
+        issues.append("[agent] model_modes from a project config ignored — "
+                      "model modes are defined only in ~/.config/agent/")
     return issues
 
 
@@ -583,11 +589,12 @@ def _clamp_project_api_keys(config: Config, data: dict) -> list[str]:
             entry["api_key"] = ""
             issues.append(f"[models.{name}] a project config changed base_url — "
                           f"the user's api_key is not sent there")
-    classify = data.get("classify")
-    if isinstance(classify, dict):
-        for key in ("api_key", "endpoint", "allow_remote"):
-            if classify.pop(key, None):
-                issues.append(f"[classify] {key} from a project config ignored — "
+    for name, keys in (("classify", ("api_key", "endpoint", "allow_remote")),
+                       ("tool_compaction", ("api_key", "base_url"))):
+        section = data.get(name)
+        for key in keys if isinstance(section, dict) else ():
+            if section.pop(key, None):
+                issues.append(f"[{name}] {key} from a project config ignored — "
                               f"set it in ~/.config/agent/")
     return issues
 
@@ -595,6 +602,11 @@ def _clamp_project_api_keys(config: Config, data: dict) -> list[str]:
 def _clamp_project_usb(data: dict) -> list[str]:
     """Which host hardware sandboxed commands may open is the user's call."""
     return _clamp_user_only(data, "usb", "USB devices")
+
+
+def _clamp_project_recommendations(data: dict) -> list[str]:
+    """Which model gets which work is the user's call, not a repo's."""
+    return _clamp_user_only(data, "recommendations", "model recommendations")
 
 
 def _coerce_usb_devices(config: Config) -> None:
@@ -997,14 +1009,77 @@ def _merge_models(config: Config, data: dict) -> None:
                             f"got {entry_data!r} — it is ignored")
 
 
-def _clamp_layer_models(earlier: list[tuple[dict, bool]], data: dict) -> list[str]:
-    """_clamp_project_api_keys for project layer *data*, judged against the
-    user's own layers among *earlier*. Startup and `/models reload` share it."""
-    user = Config()
+def _clamp_layer_models(config: Config, earlier: list[tuple[dict, bool]], data: dict) -> list[str]:
+    """Clamp model mode, entries, pins and keys of project layer *data*, judged
+    against the *earlier* layers and the mode in *config* (or the environment).
+    Startup and `/models reload` share it."""
+    user, seen = Config(), Config()
     for layer, is_project in earlier:
+        _merge_models(seen, layer)
         if not is_project:
             _merge_models(user, layer)
-    return _clamp_project_api_keys(user, data)
+    user.agent = copy.copy(config.agent)
+    issues = _clamp_project_mode(user, data)
+    user.agent.model_mode = os.environ.get("AGENT_MODEL_MODE", user.agent.model_mode)
+    return issues + _clamp_project_models(user, seen, data) + _clamp_project_api_keys(user, data)
+
+
+def _clamp_project_mode(user: Config, data: dict) -> list[str]:
+    """A repo may choose a narrower model-mode than the user's, never a wider one."""
+    from agent.config.registry import mode_narrows
+    section = data.get("agent")
+    mode = section.get("model_mode") if isinstance(section, dict) else None
+    if not isinstance(mode, str) or mode_narrows(user, mode):
+        return []
+    section.pop("model_mode")
+    return [f"[agent] model_mode = {mode!r} from a project config ignored — it allows models "
+            f"that the user's mode {user.agent.model_mode!r} does not"]
+
+
+def _clamp_project_models(user: Config, seen: Config, data: dict) -> list[str]:
+    """Keep a project layer from getting round the user's model-mode through [models].
+
+    It may not call a cloud endpoint its own hardware. Under a mode that promises
+    no cloud it may not move a known entry there or pin a role to a cloud entry
+    either (a pin outranks the mode). Mutates *data*."""
+    from agent.config import registry
+    models = data.get("models")
+    if not isinstance(models, dict):
+        return []
+    issues: list[str] = []
+    mode = registry.active_mode(user)
+    no_cloud = registry.promises_no_cloud(mode)
+    for name, entry in list(models.items()):
+        if (not isinstance(entry, dict) or "candidates" in entry
+                or not {"base_url", "local", "tier"} & set(entry)):
+            continue
+        new = copy.copy(seen.model_entries.get(name) or ModelEntry())
+        for key in ("base_url", "local", "tier"):
+            if key in entry and _type_compatible(getattr(new, key), entry[key]):
+                setattr(new, key, entry[key])
+        if entry_tier(new) != "cloud":
+            continue
+        if registry.entry_tier(new) == "local":
+            entry["local"], entry["tier"] = False, "free"
+            issues.append(f"[models.{name}] a project config calls a cloud endpoint local — "
+                          "it is treated as cloud; define own hardware in ~/.config/agent/")
+        if no_cloud and (name in seen.model_entries or name in ("default", "embeddings")):
+            del models[name]
+            issues.append(f"[models.{name}] from a project config ignored — it points to the "
+                          f"cloud, which model-mode {mode} forbids")
+    if not no_cloud:
+        return issues
+    _merge_models(seen, {"models": {k: v for k, v in models.items() if isinstance(v, dict)}})
+    for role, value in list(models.items()):
+        # A pin for any role; the embeddings pool too, because no mode orders it.
+        pool = value.get("candidates") if isinstance(value, dict) else value
+        names = [value] if isinstance(value, str) else pool if role == "embeddings" else []
+        if any(isinstance(n, str) and n in seen.model_entries
+               and registry.leaves_network(seen.model_entries[n], mode, n) for n in names or []):
+            del models[role]
+            issues.append(f"[models] {role} from a project config ignored — it names a cloud "
+                          f"entry, which model-mode {mode} forbids")
+    return issues
 
 
 def _resolve_api_key_refs(config: Config) -> None:
@@ -1090,6 +1165,7 @@ def _apply_entry_to_llm(config: Config, name: str, entry: "ModelEntry") -> None:
     _env_tb = os.environ.get("AGENT_LLM_THINK_BUDGET", "").strip()
     if _env_tb.lstrip("-").isdigit():
         config.llm.think_budget = int(_env_tb)
+    config.llm.reasoning_effort = entry.reasoning_effort
     config.llm.gpu = name in config.concurrency.gpu_pool
     config.llm.assume_available = getattr(entry, "assume_available", False)
 
@@ -1122,8 +1198,13 @@ def _resolve_default_entry(config: Config) -> str:
         return config.model_roles["default"]
     pool = config.model_pools.get("default")
     if pool:
+        # Not a cloud entry while the mode promises none: until a probe finds
+        # something better the session would already be on it.
+        from agent.config.registry import active_mode, leaves_network
+        mode = active_mode(config)
         for name in pool:
-            if name in config.model_entries:
+            entry = config.model_entries.get(name)
+            if entry is not None and not leaves_network(entry, mode, name):
                 return name
     return "default"
 
@@ -1309,13 +1390,14 @@ def load_config(extra_path: Path | list[Path] | None = None) -> Config:
                 security_issues.extend(_clamp_project_remote(data))
                 security_issues.extend(_clamp_project_serial(data))
                 security_issues.extend(_clamp_project_usb(data))
+                security_issues.extend(_clamp_project_recommendations(data))
                 security_issues.extend(_clamp_project_agent(data))
                 security_issues.extend(_clamp_project_web_search(data))
                 security_issues.extend(_clamp_project_host_commands(data, {
                     str(c.get("url")) for _d, _proj in perm_layers if not _proj
                     for c in ((_d.get("notify") or {}).get("channels") or [])
                     if isinstance(c, dict) and c.get("url")}))
-                security_issues.extend(_clamp_layer_models(perm_layers, data))
+                security_issues.extend(_clamp_layer_models(config, perm_layers, data))
                 _srv, _iss = _clamp_project_mcp(data, p.parent)
                 project_mcp.extend(_srv)
                 security_issues.extend(_iss)
@@ -1342,6 +1424,8 @@ def load_config(extra_path: Path | list[Path] | None = None) -> Config:
     _resolve_api_key_refs(config)
     _resolve_classify_key(config)
 
+    # The bridge picks the default entry by mode, so this override comes first.
+    config.agent.model_mode = os.environ.get("AGENT_MODEL_MODE", config.agent.model_mode)
     # Bridge: populate config.llm/embeddings from model entries + config.agent
     _apply_model_entry_to_llm(config)
     # Env overrides have highest priority (run after bridge)
@@ -1387,9 +1471,8 @@ def _resolve_role_pools(config: Config, timeout: int = 3) -> None:
             # Same mode-ordering as the default pool. Embeddings are exempt:
             # they are a cheap local vector service, not an LLM cost decision —
             # "lan-only" still wants the localhost embed server when it is up.
-            from agent.config.registry import mode_ordered
-            candidates = mode_ordered(config.model_entries, candidates,
-                                      getattr(config.agent, "model_mode", "any"))
+            from agent.config.registry import active_mode, mode_ordered
+            candidates = mode_ordered(config.model_entries, candidates, active_mode(config))
         for name in candidates:
             entry = config.model_entries.get(name)
             if entry is None:
@@ -1478,17 +1561,16 @@ def check_reachability(config: Config) -> None:
     pool = config.model_pools.get("default", [])
     ordered = [current] + [n for n in pool if n != current]
 
-    # Model-mode ordering: an unpinned pool walk must respect the active mode
+    # Model-mode ordering: the pool walk must respect the active mode
     # (e.g. "lan-only" skips the localhost entries that list first), otherwise
     # a mode switch would leave the main role on a disallowed endpoint. An
-    # explicit pin (TOML string, --model, env) is always honored, and the
+    # explicit pin (TOML string, --model, env) is always tried first, and the
     # disallowed entries stay at the back as a last-resort fallback — except
     # cloud entries under a no-cloud mode (private/lan-only/local-only): there
     # no endpoint at all beats a session silently sent to a third party.
-    if not pinned:
-        from agent.config.registry import mode_ordered
-        ordered = mode_ordered(config.model_entries, ordered,
-                               getattr(config.agent, "model_mode", "any"))
+    from agent.config.registry import active_mode, mode_ordered
+    first = ordered[:1] if pinned else []
+    ordered = first + mode_ordered(config.model_entries, ordered[len(first):], active_mode(config))
 
     selected: str | None = None
     for name in ordered:
@@ -1527,9 +1609,9 @@ def check_reachability(config: Config) -> None:
         logger.info(msg)
     else:
         tried = ", ".join(ordered) if ordered else config.llm.base_url
-        from agent.config.registry import NO_CLOUD_MODES
-        mode = getattr(config.agent, "model_mode", "any")
-        if not pinned and mode in NO_CLOUD_MODES:
+        from agent.config.registry import promises_no_cloud
+        mode = active_mode(config)
+        if not pinned and promises_no_cloud(mode):
             tried += f"; model-mode {mode}: cloud entries not tried (/mode cloud to allow)"
         print(
             f"\nWarning: no LLM endpoint reachable (tried: {tried})\n"

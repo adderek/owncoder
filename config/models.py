@@ -41,6 +41,7 @@ class LLMConfig:
     vision: str = "auto"          # auto | on | off
     think_level: str = "normal"
     think_budget: int = -1          # token budget for thinking; -1 = unlimited / server default
+    reasoning_effort: str = ""      # from the active entry (see ModelEntry); "" = by think_level
     narration_fallback: bool = True
     # Send `tool_choice: "required"` when the endpoint is probed as honouring it
     # without dropping content (agent.config.model_probe.tool_choice_support).
@@ -825,7 +826,7 @@ class ParallelConfig:
         [parallel]
         enabled = true
         worker_tools = "readonly"
-        worker_timeout_seconds = 120
+        worker_timeout_seconds = 600
 
         [parallel.groups.gpu]
         models = ["local-coder"]
@@ -858,7 +859,17 @@ class ParallelConfig:
     # "all" = full tool set minus spawn_agents.
     # "internet" = web_search/web_fetch only (for dedicated internet fetch workers).
     worker_tools: str = "readonly"
-    worker_timeout_seconds: int = 120
+    # A worker's limit; the larger of this, its entry's worker_timeout_s and the
+    # recommendation's. Waiting for a free lane does not count.
+    worker_timeout_seconds: int = 600
+
+
+@dataclass
+class RecommendationsConfig:
+    """Model recommendations by kind of task (config/recommendations.py). User
+    config layer only (loader._clamp_project_recommendations)."""
+    file: str = ""              # JSON file, schema 1; "" = off
+    allow_swap: bool = False    # a kind may unload the session's own model
 
 
 @dataclass
@@ -902,6 +913,9 @@ class AgentConfig:
     #                   [models]/`/model role=` pins (the user's matrix) are used
     #   "any"         — local + free + paid (idle work auto-offloads to free cloud)
     model_mode: str = "any"
+    # Own modes, user layer only: {name: {base: <built-in mode>, allow: [entry, …]}}
+    # = what the base allows plus exactly the named entries (config/registry.py).
+    model_modes: dict = field(default_factory=dict)
     # Startup profile check (config/profile_detect.py): probe all configured
     # endpoints in parallel (pure code, no LLM), report offline hosts and
     # suggest the best matching model-mode profile for this session.
@@ -969,6 +983,13 @@ class ModelEntry:
     # active. None = inherit [llm].think_budget. For backends whose server-side
     # reasoning budget cannot be set (e.g. a vendor-managed llama-server).
     think_budget: int | None = None
+    # Least time (s) a spawn_agents worker on this entry gets; 0 = only
+    # [parallel].worker_timeout_seconds counts.
+    worker_timeout_s: int = 0
+    # Sent as given (e.g. "xhigh") instead of the effort of the configured
+    # [agent].think_level, and without that level's hint. "" = by think_level.
+    # A level the user changed in the session wins.
+    reasoning_effort: str = ""
     edit_view: str = ""          # "" = inherit [tools].edit_view; whole | region
     dimensions: int = 0          # embeddings only
     query_instruct: str = ""     # embeddings only; see EmbeddingsConfig.query_instruct
@@ -1785,6 +1806,7 @@ class Config:
     planning: PlanningConfig = field(default_factory=PlanningConfig)
     recovery: RecoveryConfig = field(default_factory=RecoveryConfig)
     parallel: ParallelConfig = field(default_factory=ParallelConfig)
+    recommendations: RecommendationsConfig = field(default_factory=RecommendationsConfig)
     explore: ExploreConfig = field(default_factory=ExploreConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
     output_store: OutputStoreConfig = field(default_factory=OutputStoreConfig)

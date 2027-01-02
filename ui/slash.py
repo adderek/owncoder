@@ -90,7 +90,7 @@ _SLASH_COMMANDS: list[tuple[str, list[str], str, bool]] = [
     ("/classify", [], "action classifier: status | accept | test <cmd> | preview <cmd> | mode <off|advisory|enforce>", True),
     ("/notify", [], "notification channels  [on | off | status]", True),
     ("/model", [], "switch active model  [<entry> | auto | role=<entry> | role=? | refresh]", True),
-    ("/models", [], "model entries: table + toggles  [table | enable <name> | disable <name> | reload [project]]", False),
+    ("/models", [], "model entries: table + toggles  [table | enable <name> | disable <name> | reload [project] | recommend [kind]]", False),
     ("/heal", ["/introspect", "/diagnose"], "self-diagnose this session's failures and fix the root cause  [<what you observed> | why]", True),
     ("/recoveries", [], "list pending crash-recovery records", False),
     ("/resummarize", [], "re-summarize Q/A entries with stale or missing summaries  [--force]", True),
@@ -479,6 +479,7 @@ def _apply_model(agent, arg: str) -> tuple[bool, str]:
         cfg.llm.ctx_window = entry.ctx_window
         cfg.llm.max_output_tokens = entry.max_output_tokens
         cfg.llm.temperature = entry.temperature
+        cfg.llm.reasoning_effort = entry.reasoning_effort
         cfg.llm.assume_available = getattr(entry, "assume_available", False)
         # Recreate the OpenAI client with new endpoint/key
         from agent.core.llm_client import make_llm_client
@@ -530,11 +531,62 @@ def handle_models_reload(config: "Config", arg: str, agent=None) -> tuple[bool, 
     return ok, msg
 
 
+def handle_models_recommend(config: "Config", kind: str = "") -> tuple[bool, str]:
+    """Handle '/models recommend [kind]': show [recommendations].file, every kind
+    or one in detail. Read only."""
+    import datetime
+
+    from agent.config import recommendations as rec
+    path = config.recommendations.file
+    if not path:
+        return False, ("No recommendations: set recommendations.file "
+                       "in ~/.config/agent/agent.yaml to a JSON file.")
+    doc, problem = rec.read(path)
+    if doc is None:
+        return False, f"Recommendations file {path} cannot be used: {problem}"
+
+    def text(value) -> str:
+        return " ".join(str(value or "").split())
+
+    def line(item: dict) -> str:
+        entry = rec.entry_for(doc, item["model"], config.model_entries)
+        settings = ", ".join(f"{k}={v}" for k, v in item.get("settings", {}).items())
+        return " · ".join(filter(None, (f"{item['model']} → {entry or 'no entry'}",
+                                        text(settings), text(item.get("confidence")))))
+
+    tasks = doc["tasks"]
+    if kind:
+        task = tasks.get(kind)
+        if task is None:
+            return False, f"Unknown kind '{kind}'. Known: {', '.join(tasks)}"
+        lines = [f"{kind} — {text(task.get('title'))}"]
+        for label, items in (("pick", task["pick"][:1]), ("alternative", task["pick"][1:]),
+                             ("avoid", task.get("avoid") or [])):
+            for item in items:
+                lines.append(f"  {label}: {line(item)}")
+                if item.get("why"):
+                    lines.append(f"    {text(item['why'])}")
+        if task.get("limits"):
+            lines.append(f"  limits: {text(task['limits'])}")
+        return True, "\n".join(lines)
+
+    updated = text(doc.get("updated"))
+    try:
+        age = (datetime.date.today() - datetime.date.fromisoformat(updated)).days
+        date = updated + (" (older than 90 days)" if age > 90 else "")
+    except ValueError:
+        date = "no date"
+    return True, "\n".join([f"model recommendations, {date} — {path}"] + [
+        f"  {k} — {text(t.get('title'))}: {line(t['pick'][0])}" for k, t in tasks.items()])
+
+
 def handle_models_toggle(config: "Config", arg: str, agent=None) -> tuple[bool, str] | None:
-    """Handle '/models enable|disable|enable-save|disable-save <name>' and
-    '/models reload'. None when arg isn't one of those (caller shows the
-    table instead)."""
+    """Handle '/models enable|disable|enable-save|disable-save <name>',
+    '/models reload' and '/models recommend [kind]'. None when arg isn't one of
+    those (caller shows the table instead)."""
     parts = (arg or "").split()
+    if parts and parts[0] == "recommend":
+        return handle_models_recommend(config, " ".join(parts[1:]))
     if parts and parts[0] == "reload":
         return handle_models_reload(config, " ".join(parts[1:]), agent)
     ACTIONS = ("enable", "disable", "enable-save", "disable-save")

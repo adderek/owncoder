@@ -113,7 +113,7 @@ def reload_models(config: Config, include_project: bool = False) -> tuple[bool, 
     try:
         for i, (data, is_project) in enumerate(parsed):
             if is_project:
-                notes += _clamp_layer_models(parsed[:i], data)
+                notes += _clamp_layer_models(config, parsed[:i], data)
             _merge_models(staged, data)
         _resolve_api_key_refs(staged)
     except Exception as exc:

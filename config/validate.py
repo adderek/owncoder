@@ -85,11 +85,14 @@ def _resolve(config: "Config", path: str):
 
 def validate_config(config: "Config") -> list[str]:
     """Return a list of human-readable problems found in *config*."""
-    issues: list[str] = []
+    from .registry import read_custom_modes
+    custom_modes, issues = read_custom_modes(config)
 
     for path, allowed in _ALLOWED:
         val, ok = _resolve(config, path)
         if not ok or not isinstance(val, str):
+            continue
+        if path == "agent.model_mode" and val.lower() in custom_modes:
             continue
         if val not in allowed:
             opts = " | ".join(sorted(allowed))

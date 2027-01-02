@@ -208,7 +208,7 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
              "  /sessions [N|all] list saved         /incognito | /private toggle mode\n"
              "  /vault [lock]     encrypted-at-rest mode (enter it from the terminal)\n"
              "models & tuning:\n"
-             "  /model switch model        /models roles; enable|disable <entry>; reload\n"
+             "  /model switch model        /models roles; enable|disable <entry>; reload; recommend [kind]\n"
              "  /mode model-mode tiers     /effort quick|smart|deep\n"
              "  /think reasoning level     /autonomy autonomy level\n"
              "  /temp temperature          /max_tokens output token cap\n"
@@ -298,6 +298,13 @@ async def _handle_slash(ui: _HttpUI, cmd: str, arg: str) -> None:
                 include_project = len(parts) > 1 and parts[1] in ("project", "--project", "all")
                 ok, msg = reloader(include_project)
                 pub({"type": "sys", "error": not ok, "text": msg})
+            return
+        if parts and parts[0] == "recommend":
+            from agent.ui.slash import handle_models_recommend
+            local = _agent_of(server)
+            ok, msg = ((False, _NEEDS_LOCAL) if local is None else
+                       handle_models_recommend(local.config, " ".join(parts[1:])))
+            pub({"type": "sys", "error": not ok, "text": msg})
             return
         if len(parts) == 2 and parts[0] in ("enable", "disable"):
             setter = getattr(server, "set_model_entry_enabled", None)

@@ -72,8 +72,8 @@ def build_ladder(config: "Config", *, check_available: bool = True) -> list[tupl
     not advertising the configured model are dropped (per-endpoint /models
     probe, cached ~60s in model_probe).
     """
-    from agent.config.registry import mode_allows, model_power
-    mode = getattr(getattr(config, "agent", None), "model_mode", "any")
+    from agent.config.registry import active_mode, mode_allows, model_power
+    mode = active_mode(config)
     # Dedupe by (base_url, model): role aliases (e.g. the synthesized "default"
     # entry) duplicate a named entry, usually with no power metadata — keep the
     # strongest-rated duplicate so the alias can't drag the model to the bottom.
@@ -89,7 +89,7 @@ def build_ladder(config: "Config", *, check_available: bool = True) -> list[tupl
             continue
         if is_disabled(config, name):
             continue
-        if not mode_allows(e, mode):
+        if not mode_allows(e, mode, name):
             continue
         if check_available:
             from agent.config.model_probe import entry_available
@@ -293,6 +293,11 @@ def escalate_mid_turn(config: "Config", reason: str = "confidence"):
     e = config.model_entries.get(strong)
     if e is None or config.llm.model == (e.model or config.llm.model):
         return None  # already strong
+    from agent.config.registry import active_mode, leaves_network
+    if leaves_network(e, active_mode(config), strong):
+        logger.info("auto-tier: not escalating (%s) — '%s' is a cloud entry and "
+                    "model-mode %s forbids it", reason, strong, active_mode(config))
+        return None
     # Privacy gate: never move a local-only-pinned turn to a remote endpoint.
     if getattr(config, "runtime_local_only", False) and not getattr(e, "local", False):
         logger.info(

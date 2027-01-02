@@ -263,6 +263,12 @@ model_mode                = "any"    # which cost tiers auto-selection may use:
                                      # --model) always wins. Switch live with /mode — that
                                      # re-pins the default role onto a live allowed
                                      # endpoint. Env: AGENT_MODEL_MODE.
+                                     # A spawn_agents task never leaves the mode, and under
+                                     # private / lan-only / local-only no worker, sub-agent
+                                     # or role uses a cloud entry, pinned or not.
+# Own modes: what a built-in mode allows plus exactly the named entries, which
+# come after own hardware in pools, roles and failover. User config only.
+# model_modes = { own-plus = { base = "private", allow = ["openai-gpt4o"] } }
 max_iterations            = 10       # max tool-call rounds per user turn
 compaction_threshold      = 0.75     # compact context when usage exceeds this fraction
 compaction_message_threshold = 15    # also compact after this many messages
@@ -606,7 +612,17 @@ global_max_concurrent  = 4              # cap for models not in any group
 worker_tools           = "readonly"     # "readonly" = read_file/search_code/list_files/grep/recall only
                                         # "all"      = full tool set minus spawn_agents
                                         # "internet" = web_search/web_fetch only
-worker_timeout_seconds = 120
+worker_timeout_seconds = 600            # a worker's limit, without the wait for a free lane. A model entry can ask
+                                        # for more: [models.NAME] worker_timeout_s = 1800 (the larger value counts)
+
+# ── Model recommendations by kind of task (optional) ─────────────────────────
+# A JSON file (schema 1) that names the best model for a kind of task. Kinds whose
+# model differs from the file's default and has an entry here become an optional
+# `kind` of a spawn_agents task; the harness then picks model, settings and time
+# limit. Show it: /models recommend [kind]. User config only, never a project's.
+# [recommendations]
+# file       = "~/.config/agent/model-recommendations.json"   # absolute or ~; "" = off
+# allow_swap = false                    # true: a kind may unload the session's own model
 
 # ── Model groups (optional) ───────────────────────────────────────────────────
 # Each group has its own concurrency limit so GPU workers don't contend with

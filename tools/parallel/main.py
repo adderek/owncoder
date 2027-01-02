@@ -27,6 +27,10 @@ before the task so cheap/weak workers receive pre-fetched code without needing
 search tools:
 
     {"task": "...", "context": "<relevant file contents>"}
+
+With [recommendations].file set a task may carry a `kind` of work; the harness
+then picks the model recommended for it (see kinds.py). Precedence: `model`,
+`kind`, decision-maker.
 """
 from __future__ import annotations
 
@@ -40,6 +44,7 @@ from agent.tools import register
 
 if TYPE_CHECKING:
     from agent.config import Config, ModelEntry
+    from agent.config.recommendations import Recommendation
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +76,8 @@ def setup(config: "Config", data_provider=None) -> None:
     global _config, _data_provider
     _config = config
     _data_provider = data_provider
+    from agent.tools.parallel import kinds
+    kinds.update_schema(config)
 
 
 def _worker_config(config: "Config", model_name: str) -> "Config":
@@ -81,16 +88,10 @@ def _worker_config(config: "Config", model_name: str) -> "Config":
             f"spawn_agents: unknown model entry '{model_name}'. "
             f"Available: {list(config.model_entries)}"
         )
+    from agent.config.loader import _apply_entry_to_llm
     new_cfg = copy.copy(config)
-    new_llm = copy.copy(config.llm)
-    new_llm.base_url = entry.base_url
-    new_llm.api_key = entry.api_key
-    if entry.model:
-        new_llm.model = entry.model
-    new_llm.ctx_window = entry.ctx_window
-    new_llm.max_output_tokens = entry.max_output_tokens
-    new_llm.temperature = entry.temperature
-    new_cfg.llm = new_llm
+    new_cfg.llm = copy.copy(config.llm)
+    _apply_entry_to_llm(new_cfg, model_name, entry)
     return new_cfg
 
 
@@ -225,6 +226,7 @@ async def _run_worker(
     excluded_tools: set[str],
     context: str = "",
     output_schema: dict | None = None,
+    recommendation: "Recommendation | None" = None,
 ) -> dict:
     from agent.core.llm_client import make_llm_client
     from agent.core.turn import run_turn
@@ -238,12 +240,27 @@ async def _run_worker(
         wcfg = _worker_config(config, model_name)
     except ValueError as exc:
         return {"model": model_name, "output": None, "error": str(exc), "tokens": {}}
+    if recommendation is not None:
+        from agent.tools.parallel import kinds
+        kinds.apply(wcfg, recommendation)
+    # Workers do not stream: the read timeout covers the whole answer and would
+    # end a long one before the worker's own limit.
+    if wcfg.llm.request_timeout > 0:
+        wcfg.llm.request_timeout = max(wcfg.llm.request_timeout, timeout)
 
     # run_turn already does full rate-limit/failover handling internally
     # (see core/turn.py) — it just needs a client with a real timeout ceiling
     # and SDK retries off, not a bare AsyncOpenAI() that silently re-hits a
     # rejecting endpoint for its own retry window before run_turn ever sees it.
     client = make_llm_client(wcfg, base_url=wcfg.llm.base_url, api_key=wcfg.llm.api_key)
+    chosen = (wcfg.llm.base_url, wcfg.llm.model)
+
+    def _ran_on() -> dict:
+        """The entry that answered, when failover or the ladder replaced the chosen one."""
+        if (wcfg.llm.base_url, wcfg.llm.model) == chosen:
+            return {}
+        from agent.metrics.model_stats import resolve_entry_name
+        return {"ran_on": resolve_entry_name(wcfg)}
 
     store = data_provider.get_store() if data_provider else None
     # "files", not "chunks": the prompt reports files indexed, and a chunk count
@@ -330,18 +347,47 @@ async def _run_worker(
     try:
         async with _track("workers"):
             result = await asyncio.wait_for(_work(), timeout=timeout)
+        result.update(_ran_on())
         finish_worker(wid)
         return result
     except asyncio.TimeoutError:
         err = f"timeout after {timeout}s"
         finish_worker(wid, error=err)
         return {"model": model_name, "output": None, "error": err, "tokens": usage,
-                **_partial_of(checkpoint, seeded)}
+                **_ran_on(), **_partial_of(checkpoint, seeded)}
     except Exception as exc:
         logger.exception("spawn_agents worker %s failed", model_name)
         err = str(exc)
         finish_worker(wid, error=err)
-        return {"model": model_name, "output": None, "error": err, "tokens": usage}
+        return {"model": model_name, "output": None, "error": err, "tokens": usage, **_ran_on()}
+
+
+async def _by_model(tasks_resolved: list[tuple], by_kind: dict, urls: set[str],
+                    choices, run) -> list[dict]:
+    """Run every task, but at each endpoint in *urls* one model after the other:
+    a server that holds one large model would otherwise reload it back and forth."""
+    results: list = [None] * len(tasks_resolved)
+
+    async def _one(i: int, ranked: list[str]) -> None:
+        prompt, _ranked, context, out_schema = tasks_resolved[i]
+        results[i] = await run(prompt, ranked, context, out_schema, by_kind.get(i, (None,))[0])
+
+    async def _in_turn(models: dict[str, list[int]]) -> None:
+        for name, idx in models.items():
+            await asyncio.gather(*[_one(i, [name]) for i in idx])
+
+    jobs = []
+    endpoints: dict[str, dict[str, list[int]]] = {u: {} for u in urls}
+    for i, (_prompt, ranked, _context, _schema) in enumerate(tasks_resolved):
+        for name, _lane in choices(ranked) if ranked else []:
+            url = getattr(_config.model_entries.get(name), "base_url", "")
+            if url in endpoints:
+                endpoints[url].setdefault(name, []).append(i)
+                break
+        else:
+            jobs.append(_one(i, ranked))
+    await asyncio.gather(*jobs, *[_in_turn(m) for m in endpoints.values()])
+    return results
 
 
 @register(
@@ -455,6 +501,23 @@ async def spawn_agents(tasks: list[dict]) -> str:
     decision_cfg = getattr(pcfg, "decision", None)
     use_decision = decision_cfg is not None and getattr(decision_cfg, "enabled", False)
 
+    # Tasks that name a kind of work with a recommended model (none when
+    # [recommendations].file is unset). Other tasks without a `model` leave the
+    # devices of those models alone.
+    from agent.tools.parallel import kinds
+    by_kind: dict = {}
+    if any(item.get("kind") for item in tasks):
+        by_kind = await asyncio.to_thread(kinds.choose_all, _config, tasks)
+    from agent.core.model_control import worker_refusal
+    refused: dict[int, str] = {}    # task index -> why its model may not be used
+    picked = [rec.entry for rec, _note in by_kind.values() if rec]
+    picked_urls = {_config.model_entries[n].base_url for n in picked}
+    picked_groups = {model_to_group[n] for n in picked if n in model_to_group}
+
+    def _on_picked_device(name: str) -> bool:
+        return (model_to_group.get(name) in picked_groups
+                or getattr(_config.model_entries.get(name), "base_url", "") in picked_urls)
+
     # Rank models per task. A task without an explicit model may spill onto
     # the next live lane when its best one is full (GPU0 -> GPU1 -> Tiiny).
     # (prompt, ranked models, context, output schema)
@@ -466,15 +529,20 @@ async def spawn_agents(tasks: list[dict]) -> str:
         if not isinstance(out_schema, dict) or not out_schema:
             out_schema = None
         explicit_model = item.get("model")
-        if explicit_model:
-            model_name: str | None = explicit_model
+        if i in by_kind and by_kind[i][0]:
+            model_name: str | None = by_kind[i][0].entry
+        elif explicit_model:
+            model_name = explicit_model
+            refused[i] = worker_refusal(_config, explicit_model)
         elif use_decision:
             from agent.tools.parallel.decision import rank_models
-            from agent.config import make_registry
+            from agent.config import active_mode, make_registry
+            from agent.config.registry import named_only
             hint = item.get("hint") or {}
             # Restrict the decision-maker to models permitted by the active
             # model-mode (local-only / free-cloud / free-hybrid / paid-cloud / any).
-            allowed = make_registry(_config).allowed_names()
+            allowed = [n for n in make_registry(_config).allowed_names()
+                       if not worker_refusal(_config, n)]
             # The default pool is the user's curated list of devices; the
             # rest of the allowed entries only when nothing in it qualifies
             # (they include other hosts' localhost aliases of the same router).
@@ -483,11 +551,25 @@ async def spawn_agents(tasks: list[dict]) -> str:
                                  candidates=[n for n in pool if n in allowed], prefer=pool)
             if not ranked:
                 ranked = rank_models(_config.model_entries, hint, decision_cfg,
-                                     candidates=allowed or list(_config.model_entries.keys()))
+                                     candidates=allowed)
+            # Entries the user's own mode only names come after own hardware.
+            mode = active_mode(_config)
+            ranked.sort(key=lambda n: named_only(_config.model_entries[n], mode, n))
+            if not ranked:
+                refused[i] = ("no model entry on this machine fits this task and the session "
+                              "is local-only" if _config.runtime_local_only else
+                              f"no model entry fits this task in model-mode {mode} "
+                              "(the user can change it with /mode)")
             tasks_resolved.append((task_prompt, ranked, context, out_schema))
             continue
         else:
-            model_name = workers_pool[i % len(workers_pool)] if workers_pool else None
+            usable = [n for n in workers_pool if not worker_refusal(_config, n)]
+            if workers_pool and not usable:
+                refused[i] = worker_refusal(_config, workers_pool[i % len(workers_pool)])
+            pool = [n for n in usable if not _on_picked_device(n)] or usable
+            model_name = pool[i % len(pool)] if pool else None
+        if refused.get(i):
+            model_name = None
         tasks_resolved.append((task_prompt, [model_name] if model_name else [], context,
                                out_schema))
 
@@ -500,8 +582,18 @@ async def spawn_agents(tasks: list[dict]) -> str:
         live = await asyncio.to_thread(
             lambda: {n: n in entries and entry_available(entries[n]) for n in probe})
 
+    def _choices(ranked: list[str]) -> list[tuple[str, str]]:
+        if len(ranked) == 1:   # explicit model / kind / workers pool: no spill
+            return [(ranked[0], model_to_group.get(ranked[0]) or _GLOBAL_LANE)]
+        if picked:
+            others = [n for n in ranked if not _on_picked_device(n)]
+            if any(live.get(n) for n in others):
+                ranked = others
+        return _spill_choices(ranked, _config.model_entries, model_to_group,
+                              lambda n: live.get(n, False), group_models)
+
     async def _guarded(task_prompt: str, ranked: list[str], context: str,
-                       out_schema: dict | None):
+                       out_schema: dict | None, rec: "Recommendation | None" = None):
         if not ranked:
             return {
                 "model": None,
@@ -509,19 +601,27 @@ async def spawn_agents(tasks: list[dict]) -> str:
                 "error": "no model specified and no workers configured in [parallel].workers",
                 "tokens": {},
             }
-        if len(ranked) == 1:   # explicit model / workers pool: no spill
-            choices = [(ranked[0], model_to_group.get(ranked[0]) or _GLOBAL_LANE)]
-        else:
-            choices = _spill_choices(ranked, _config.model_entries, model_to_group,
-                                     lambda n: live.get(n, False), group_models)
-        model_name, lane = await lanes.acquire(choices)
+        model_name, lane = await lanes.acquire(_choices(ranked))
+        limit = max(timeout, rec.timeout_s if rec else 0,
+                    getattr(_config.model_entries.get(model_name), "worker_timeout_s", 0))
         try:
             return await _run_worker(
-                task_prompt, model_name, _config, _data_provider, timeout, excluded,
+                task_prompt, model_name, _config, _data_provider,
+                limit, excluded,
                 context=context, **({"output_schema": out_schema} if out_schema else {}),
+                **({"recommendation": rec} if rec else {}),
             )
         finally:
             await lanes.release(lane)
 
-    results = await asyncio.gather(*[_guarded(*t) for t in tasks_resolved])
+    if not picked:
+        results = await asyncio.gather(*[_guarded(*t) for t in tasks_resolved])
+    else:
+        results = await _by_model(tasks_resolved, by_kind, picked_urls, _choices, _guarded)
+    for i, why in refused.items():
+        if why:
+            results[i]["model"] = tasks[i].get("model")
+            results[i]["error"] = f"spawn_agents: {why}"
+    for i, (_rec, note) in by_kind.items():
+        results[i]["recommendation"] = note
     return json.dumps({"results": list(results)}, indent=2)

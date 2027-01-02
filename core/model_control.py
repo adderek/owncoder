@@ -30,6 +30,25 @@ def is_disabled(config, entry_name: str) -> bool:
     return entry_name in disabled_set(config)
 
 
+def worker_refusal(config, entry_name: str) -> str:
+    """Why a worker may not use *entry_name* in this session; "" when it may.
+    An unknown name is not judged here."""
+    from agent.config.loader import entry_tier as location_tier
+    from agent.config.registry import active_mode, mode_allows
+    entry = config.model_entries.get(entry_name)
+    if entry is None:
+        return ""
+    if is_disabled(config, entry_name):
+        return f"model entry '{entry_name}' is disabled (/models enable {entry_name})"
+    mode = active_mode(config)
+    if not mode_allows(entry, mode, entry_name):
+        return (f"model entry '{entry_name}' is not allowed in model-mode {mode} "
+                "(the user can change it with /mode)")
+    if config.runtime_local_only and location_tier(entry) != "local":
+        return f"model entry '{entry_name}' is not on this machine and the session is local-only"
+    return ""
+
+
 def set_model_enabled(config, entry_name: str, enabled: bool) -> tuple[bool, str]:
     """Enable/disable *entry_name* for this session. Returns (ok, message)."""
     entries = getattr(config, "model_entries", None) or {}

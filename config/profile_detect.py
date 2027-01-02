@@ -19,7 +19,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 from urllib.parse import urlparse
 
-from agent.config.registry import MODE_TIERS, entry_tier, is_lan_entry
+from agent.config.registry import (
+    MODE_TIERS, NO_CLOUD_MODES, CustomMode, active_mode, entry_tier, is_lan_entry,
+    read_custom_modes)
 
 if TYPE_CHECKING:
     from agent.config import Config
@@ -215,6 +217,11 @@ def detect(config: "Config", probe: Callable[[str, str], bool] | None = None) ->
         st.entries = sorted(set(st.entries))
 
     suggested, reason = suggest_mode(reachable_tiers, config.agent.model_mode)
+    if isinstance(active_mode(config), CustomMode):
+        # The user's own rule; a suggestion could only widen or break it.
+        suggested, reason = config.agent.model_mode, "your own mode from agent.model_modes"
+    elif config.agent.model_mode in NO_CLOUD_MODES and suggested not in NO_CLOUD_MODES:
+        suggested, reason = config.agent.model_mode, "your mode keeps work off the cloud"
     ordered = sorted(hosts.values(), key=lambda s: (s.online, s.host))
     return ProfileReport(
         hosts=ordered,
@@ -321,13 +328,16 @@ def run_startup_profile_check(config: "Config", interactive: bool) -> None:
 
     chosen = report.suggested
     if interactive and setting == "ask" and sys.stdin.isatty():
-        print("  " + _mode_menu(), flush=True)
+        custom = read_custom_modes(config)[0]
+        print("  " + "  ".join([_mode_menu(), *(n for n in custom if n not in MODE_TIERS)]),
+              flush=True)
         try:
             raw = input(f"profile [{chosen}] (enter=accept, or key/number): ")
         except (EOFError, KeyboardInterrupt):
             raw = ""
         if raw.strip():
-            picked = resolve_mode_input(raw)
+            picked = raw.strip().lower()
+            picked = picked if picked in custom else resolve_mode_input(raw)
             if picked:
                 chosen = picked
             else:

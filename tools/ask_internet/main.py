@@ -69,6 +69,12 @@ def _quarantine_config(config: "Config") -> "Config":
 
     role_model = (config.model_roles or {}).get("internet")
     entry = config.model_entries.get(role_model) if role_model else None
+    if entry is not None:
+        from agent.config.registry import active_mode, leaves_network
+        if leaves_network(entry, active_mode(config), role_model):
+            logger.warning("ask_internet: entry '%s' is in the cloud and model-mode %s forbids "
+                           "it — using the session's model", role_model, active_mode(config))
+            entry = None
     if entry is None:
         # Still a copy, never the caller's object: the quarantine flag must not
         # leak back onto the privileged agent's config.
@@ -85,6 +91,7 @@ def _quarantine_config(config: "Config") -> "Config":
     new_llm.ctx_window = entry.ctx_window
     new_llm.max_output_tokens = entry.max_output_tokens
     new_llm.temperature = entry.temperature
+    new_llm.reasoning_effort = entry.reasoning_effort
     new_cfg.llm = new_llm
     return new_cfg
 

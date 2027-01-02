@@ -151,3 +151,58 @@ async def test_schema_miss_twice_is_reported_with_the_original_text(tmp_path, mo
     assert len(calls) == 2
     assert res["output"] == "prose" and "data" not in res
     assert "expected string, got integer" in res["schema_error"]
+
+
+# ── worker config and the entry that answered ────────────────────────────────
+
+def _two_entries(tmp_path):
+    c = _config(tmp_path)
+    c.model_entries["other"] = ModelEntry(base_url="http://127.0.0.1:2/v1", model="fake-2")
+    return c
+
+
+def test_worker_does_not_inherit_the_parents_entry_settings(tmp_path, monkeypatch):
+    from agent.config.loader import _apply_entry_to_llm
+    monkeypatch.delenv("AGENT_LLM_THINK_BUDGET", raising=False)
+    c = _two_entries(tmp_path)
+    c.llm.think_budget = 4096                       # the [llm] value
+    parent = ModelEntry(base_url="http://127.0.0.1:3/v1", model="p", think_budget=256,
+                        seed=7, vision="on", cache_ttl=0)
+    _apply_entry_to_llm(c, "parent", parent)
+    before = dict(vars(c.llm))
+
+    w = par._worker_config(c, "other").llm
+    assert (w.base_url, w.model) == ("http://127.0.0.1:2/v1", "fake-2")
+    assert (w.think_budget, w.seed, w.vision, w.cache_ttl) == (4096, None, "auto", 300)
+    assert vars(c.llm) == before and c.llm.think_budget == 256
+
+
+async def test_result_names_the_entry_that_really_answered(tmp_path, monkeypatch):
+    from agent.core.model_routing import switch_to_entry
+
+    async def switching_turn(messages, config=None, **_kw):
+        switch_to_entry(config, "other")
+        return "done", messages
+
+    c = _two_entries(tmp_path)
+    monkeypatch.setattr(turn_mod, "run_turn", switching_turn)
+    res = await par._run_worker("task", "w", c, None, 5, set())
+    assert (res["model"], res["ran_on"], res["output"]) == ("w", "other", "done")
+    assert "ran_on" not in await par._run_worker("task", "other", c, None, 5, set())
+
+
+async def test_a_cut_off_or_failed_worker_names_the_entry_too(tmp_path, monkeypatch):
+    from agent.core.model_routing import switch_to_entry
+
+    async def slow(messages, config=None, **_kw):
+        switch_to_entry(config, "other")
+        await asyncio.sleep(30)
+
+    async def broken(messages, config=None, **_kw):
+        switch_to_entry(config, "other")
+        raise RuntimeError("no")
+
+    for turn, err in ((slow, "timeout after 1s"), (broken, "no")):
+        monkeypatch.setattr(turn_mod, "run_turn", turn)
+        res = await par._run_worker("task", "w", _two_entries(tmp_path), None, 1, set())
+        assert (res["error"], res["ran_on"]) == (err, "other")

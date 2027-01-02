@@ -44,14 +44,14 @@ def role_candidates(config: "Config", role: str, max_candidates: int = 4,
     caller a cloud entry the primary pick happened not to be.
     """
     from agent.config import make_registry
-    from agent.config.registry import mode_allows
+    from agent.config.registry import active_mode, leaves_network, mode_allows, named_only
     from agent.core.model_control import is_disabled
     from agent.config.model_probe import is_rate_limited, maybe_schedule_recovery_probe
 
     entries = getattr(config, "model_entries", None) or {}
     reg = make_registry(config)
     rev = {id(e): n for n, e in entries.items()}
-    mode = getattr(getattr(config, "agent", None), "model_mode", "") or "any"
+    mode = active_mode(config)
 
     def _is_local(e) -> bool:
         if not local_only:
@@ -74,14 +74,20 @@ def role_candidates(config: "Config", role: str, max_candidates: int = 4,
         # tests) have no reverse-lookup name — fall back to the role name so
         # the primary pick is still usable rather than silently dropped.
         name = rev.get(id(primary), "") or role
-        if _usable(name, primary):
+        # A cloud default under a no-cloud mode serves roles only while it is the
+        # session's own model (pinned by the user): no new party sees the text.
+        llm = getattr(config, "llm", None)
+        foreign = (leaves_network(primary, mode, name)
+                   and (primary.base_url, primary.model) != (getattr(llm, "base_url", ""),
+                                                             getattr(llm, "model", "")))
+        if _usable(name, primary) and not foreign:
             ordered.append((name, primary))
             seen.add((primary.base_url, primary.model))
-    for name, e in entries.items():
+    for name, e in sorted(entries.items(), key=lambda kv: named_only(kv[1], mode, kv[0])):
         if not _usable(name, e):
             continue
         key = (e.base_url, e.model)
-        if key in seen or not mode_allows(e, mode):
+        if key in seen or not mode_allows(e, mode, name):
             continue
         seen.add(key)
         ordered.append((name, e))

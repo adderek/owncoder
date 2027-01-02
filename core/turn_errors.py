@@ -179,4 +179,6 @@ def try_failover(config: "Config"):
         new_client = model_routing.failover_to_local(config, allow_paid=allow_paid)
     if new_client is None:
         new_client = model_routing.failover_to_alternative(config, allow_paid=allow_paid)
+    if new_client is None:
+        new_client = model_routing.failover_to_named(config, allow_paid=allow_paid)
     return new_client

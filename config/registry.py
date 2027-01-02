@@ -1,10 +1,12 @@
 """Model registry — named endpoints with tag-based lookup."""
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .models import ModelEntry
+    from .models import Config, ModelEntry
 
 
 # Which cost tiers each model-mode permits for automatic selection.
@@ -85,12 +87,103 @@ def is_lan_entry(entry: "ModelEntry") -> bool:
     return location_tier(entry) == "remote"
 
 
-def mode_allows(entry: "ModelEntry", mode: str) -> bool:
+@dataclass(frozen=True)
+class CustomMode:
+    """A mode from [agent].model_modes: what every base allows, plus exactly the
+    entries named in *allow*. Two bases only when the name clashes with a
+    built-in mode: then it is never wider than either."""
+    name: str
+    bases: tuple[str, ...]
+    allow: frozenset = frozenset()
+
+    def __str__(self) -> str:
+        return self.name
+
+
+def read_custom_modes(config: "Config") -> tuple[dict[str, CustomMode], list[str]]:
+    """({name: mode}, problems) from [agent].model_modes. A mistake never makes a
+    mode wider than its base; a base that is not known counts as "private"."""
+    defs = getattr(getattr(config, "agent", None), "model_modes", None)
+    modes: dict[str, CustomMode] = {}
+    problems: list[str] = []
+    for raw, spec in (defs.items() if isinstance(defs, dict) else ()):
+        name, where = str(raw).strip().lower(), f"agent.model_modes.{raw}"
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+            problems.append(f"{where}: a mode name is one word of letters, digits, '-' and '_'")
+            continue
+        if not isinstance(spec, dict):
+            problems.append(f"{where} must be a mapping with base and allow — used as base: private")
+            spec = {"base": "private"}
+        for key in sorted(str(k) for k in spec if k not in ("base", "allow")):
+            problems.append(f"{where}: unknown key {key!r} — it is ignored")
+        base, allow = spec.get("base"), spec.get("allow") or []
+        if not isinstance(base, str) or base not in MODE_TIERS:
+            problems.append(f"{where}: base {base!r} is not a built-in mode — "
+                            "used as base: private without the allowed entries")
+            base, allow = "private", []
+        if not isinstance(allow, list):
+            problems.append(f"{where}: allow must be a list of entry names — it is ignored")
+            allow = []
+        named = set()
+        for entry in allow:
+            if not isinstance(entry, str) or entry not in config.model_entries:
+                problems.append(f"{where}: allow names no entry {entry!r} in [models] — it is ignored")
+            elif entry in config.project_model_entries:
+                problems.append(f"{where}: entry {entry!r} is changed by a project config — "
+                                "it is not allowed here")
+            else:
+                named.add(entry)
+        bases = (base,)
+        if name in MODE_TIERS:
+            problems.append(f"{where}: {name!r} is a built-in mode — the allowed entries are "
+                            "ignored and only what both modes allow is used; choose another name")
+            bases, named = (base, name), set()
+        modes[name] = CustomMode(name, bases, frozenset(named))
+    return modes, problems
+
+
+def active_mode(config: "Config") -> "str | CustomMode":
+    """The model-mode in force, with the definition of a custom one. With
+    [agent].model_modes set, a name nobody defined means "private"."""
+    agent = getattr(config, "agent", None)
+    name = getattr(agent, "model_mode", "") or "any"
+    if not getattr(agent, "model_modes", None):
+        return name
+    custom = read_custom_modes(config)[0].get(str(name).lower())
+    if custom is None and name not in MODE_TIERS:
+        custom = CustomMode(str(name), ("private",))
+    return custom or name
+
+
+def mode_bases(mode: "str | CustomMode") -> tuple[str, ...]:
+    return mode.bases if isinstance(mode, CustomMode) else (mode,)
+
+
+def named_only(entry: "ModelEntry", mode: "str | CustomMode", name: str) -> bool:
+    """True when a custom mode allows *entry* only because it names it. Automatic
+    choices take such an entry after the ones the base allows."""
+    return (isinstance(mode, CustomMode) and name in mode.allow
+            and not all(mode_allows(entry, b) for b in mode.bases))
+
+
+def leaves_network(entry: "ModelEntry", mode: "str | CustomMode", name: str) -> bool:
+    """True when *mode* promises no cloud and *entry* is a cloud one it does not name."""
+    return (promises_no_cloud(mode)
+            and not mode_allows(entry, "private")
+            and not (isinstance(mode, CustomMode) and name in mode.allow))
+
+
+def mode_allows(entry: "ModelEntry", mode: "str | CustomMode", name: str = "") -> bool:
     """True if *entry* is usable under *mode* (unknown mode → permissive).
+
+    *name* is the entry's name in [models]; a custom mode allows entries by it
+    (never by model id: another provider may serve the same model).
 
     ``lan-only`` matches on endpoint location (own LAN box) rather than cost
     tier; every other mode matches on ``entry_tier``.
     """
+    if isinstance(mode, CustomMode):
+        return name in mode.allow or all(mode_allows(entry, b) for b in mode.bases)
     if mode == "lan-only":
         return is_lan_entry(entry)
     if mode in ("private", "cloud"):
@@ -110,15 +203,35 @@ def mode_allows(entry: "ModelEntry", mode: str) -> bool:
 NO_CLOUD_MODES = frozenset({"private", "lan-only", "local-only"})
 
 
-def mode_ordered(entries: dict, names: list, mode: str) -> list:
+def promises_no_cloud(mode: "str | CustomMode") -> bool:
+    return any(b in NO_CLOUD_MODES for b in mode_bases(mode))
+
+
+def mode_narrows(config: "Config", new: str) -> bool:
+    """True when mode *new* allows nothing that the mode of *config* forbids:
+    neither among the configured entries nor for any kind of endpoint."""
+    from .models import ModelEntry
+    now = active_mode(config)
+    want = read_custom_modes(config)[0].get(new.lower(), new)
+    cloud = "https://api.example.com/v1"
+    kinds = [ModelEntry(base_url=url, tier=tier)
+             for url in ("http://localhost:1/v1", "http://192.168.0.1:1/v1", cloud)
+             for tier in ("", "local", "free", "bundled", "paid")]
+    return all(mode_allows(e, now, n)
+               for n, e in [("", e) for e in kinds] + list(config.model_entries.items())
+               if mode_allows(e, want, n))
+
+
+def mode_ordered(entries: dict, names: list, mode: "str | CustomMode") -> list:
     """*names* with the ones *mode* allows first, then the last-resort tail.
 
     Under a NO_CLOUD_MODES mode the tail drops cloud entries. Names missing
     from *entries* (legacy keys) are kept; the caller probes what they mean.
     """
-    preferred = [n for n in names if n in entries and mode_allows(entries[n], mode)]
+    preferred = [n for n in names if n in entries and mode_allows(entries[n], mode, n)]
+    preferred.sort(key=lambda n: named_only(entries[n], mode, n))
     rest = [n for n in names if n not in preferred]
-    if mode in NO_CLOUD_MODES:
+    if promises_no_cloud(mode):
         rest = [n for n in rest if n not in entries or mode_allows(entries[n], "private")]
     return preferred + rest
 
@@ -158,7 +271,7 @@ class ModelRegistry:
         entries: dict[str, "ModelEntry"],
         roles: dict[str, str] | None = None,
         pools: dict[str, list[str]] | None = None,
-        mode: str = "any",
+        mode: "str | CustomMode" = "any",
     ) -> None:
         self._entries = entries
         self._roles: dict[str, str] = roles or {}
@@ -169,7 +282,7 @@ class ModelRegistry:
 
     def allowed_names(self) -> list[str]:
         """Entry names permitted under the active model-mode."""
-        return [n for n, e in self._entries.items() if mode_allows(e, self.mode)]
+        return [n for n, e in self._entries.items() if mode_allows(e, self.mode, n)]
 
     @property
     def background(self) -> "ModelEntry":
@@ -182,10 +295,13 @@ class ModelRegistry:
         if entry is not None:
             return entry
         # "manual" mode honors explicit pins only — no auto free-cloud offload.
-        if self.mode in ("free-cloud", "free-hybrid", "any"):
+        # Offload goes by the base: entries a custom mode names are not for idle work.
+        bases = mode_bases(self.mode)
+        if all(b in ("free-cloud", "free-hybrid", "any") for b in bases):
             # Prefer a free cloud model so idle work does not compete with the
             # main thread for the local model. Tag "background" wins, else any free.
-            allowed = [(n, e) for n, e in self._entries.items() if mode_allows(e, self.mode)]
+            allowed = [(n, e) for n, e in self._entries.items()
+                       if all(mode_allows(e, b) for b in bases)]
             tagged = [e for _, e in allowed if "background" in e.tags and entry_tier(e) == "free"]
             if tagged:
                 return tagged[0]
@@ -197,11 +313,16 @@ class ModelRegistry:
     # ── Role-based access ──────────────────────────────────────────────────
 
     def for_role(self, role: str) -> "ModelEntry | None":
-        """Return entry for a named role, or None if unset."""
-        name = self._roles.get(role)
-        if name:
-            return self._entries.get(name)
-        return self._entries.get(role)
+        """Return entry for a named role, or None if unset.
+
+        A pin on a cloud entry counts as unset while the mode promises no cloud.
+        """
+        name = self._roles.get(role) or role
+        entry = self._entries.get(name)
+        if (entry is not None and role not in ("default", "embeddings")
+                and leaves_network(entry, self.mode, name)):
+            return None
+        return entry
 
     def role(self, name: str) -> "ModelEntry":
         """Resolve a per-purpose role to a concrete entry (never None).
@@ -266,7 +387,7 @@ class ModelRegistry:
         entry = self.for_role("summarizer")
         if entry is not None:
             return entry
-        if "summarizer" in self._pools:
+        if "summarizer" in self._pools and not self._roles.get("summarizer"):
             candidates = self._pools["summarizer"]
             raise RuntimeError(
                 f"No summarizer available: all candidates unreachable {candidates}"
